@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Even Lab · Cyrillic</title>
+    <style>
+      body {
+        margin: 0 auto;
+        max-width: 36rem;
+        padding: 2rem 1rem;
+        color: #d3dbd7;
+        background: #101413;
+        font:
+          1rem/1.5 system-ui,
+          sans-serif;
+      }
+      pre {
+        padding: 1em;
+        color: #81ff92;
+        background: #040605;
+        font:
+          500 clamp(1rem, 5vw, 1.5rem) / 1.4 system-ui,
+          sans-serif;
+        white-space: pre-wrap;
+      }
+    </style>
+    <script type="module" src="./src/main.ts"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Cyrillic test</h1>
+      <pre id="caption" lang="ru">Анна&#10;Всё в порядке. Встреча в 15:30.</pre>
+      <output>Preview only. Open this app in Even Hub to send the sample to your glasses.</output>
+    </main>
+  </body>
+</html>
