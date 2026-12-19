@@ -31,7 +31,7 @@ type Slot = {
 const WS_URL = new URLSearchParams(location.search).get("ws") ?? "ws://127.0.0.1:17834";
 const LANE_COUNT = 3;
 const STALE_MS = 30_000;
-const MAX_LINE_CHARS = 32;
+const MAX_LINE_CHARS = 39;
 const MIN_UPGRADE_MS = 200;
 
 const laneTagEls = Array.from(document.querySelectorAll<HTMLElement>(".lane-tag"));
@@ -46,6 +46,7 @@ const slots: Slot[] = Array.from({ length: LANE_COUNT }, () => ({
 }));
 
 const knownTurns = new Map<string, { speakerKey: string; text: string }>();
+let lastActiveSpeakerKey: string | null = null;
 
 let bridge: EvenAppBridge | null = null;
 const lastSent = new Map<number, string>();
@@ -62,22 +63,29 @@ function shortTag(name?: string | null): string {
   return clean.slice(0, 4);
 }
 
-function wrapLastTwoLines(text: string): string {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return "";
+function wrapLastTwoLines(segments: string[]): string {
   const lines: string[] = [];
-  let cur = "";
-  for (const w of words) {
-    if (!cur) {
-      cur = w.length <= MAX_LINE_CHARS ? w : w.slice(0, MAX_LINE_CHARS);
-    } else if (cur.length + 1 + w.length <= MAX_LINE_CHARS) {
-      cur += " " + w;
-    } else {
-      lines.push(cur);
-      cur = w.length <= MAX_LINE_CHARS ? w : w.slice(0, MAX_LINE_CHARS);
+  for (const seg of segments) {
+    const words = seg.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    let cur = "";
+    for (const w of words) {
+      if (!cur) {
+        cur = w.length <= MAX_LINE_CHARS ? w : w.slice(0, MAX_LINE_CHARS);
+      } else if (cur.length + 1 + w.length <= MAX_LINE_CHARS) {
+        cur += " " + w;
+      } else {
+        lines.push(cur);
+        cur = w.length <= MAX_LINE_CHARS ? w : w.slice(0, MAX_LINE_CHARS);
+      }
+      // Start a fresh line after a full stop / sentence end (. ! ?).
+      if (/[.!?]["»”)]*$/.test(w)) {
+        lines.push(cur);
+        cur = "";
+      }
     }
+    if (cur) lines.push(cur);
   }
-  if (cur) lines.push(cur);
   return lines.slice(-2).join("\n");
 }
 
@@ -151,13 +159,23 @@ function applySnapshot(rows: CaptionRow[]): void {
     }
 
     const slot = findOrAllocateSlot(speakerKey, tag, now);
-    slot.turns.set(row.turnId, text);
+    const speakerChanged = lastActiveSpeakerKey !== null && lastActiveSpeakerKey !== speakerKey;
+    const isNewTurn = !slot.turns.has(row.turnId);
+    // Prefix with a newline sentinel when returning to this speaker after another speaker talked.
+    const stored =
+      isNewTurn && speakerChanged && slot.turns.size > 0
+        ? `\n${text}`
+        : prev && slot.turns.get(row.turnId)?.startsWith("\n")
+          ? `\n${text}`
+          : text;
+    slot.turns.set(row.turnId, stored);
     // Keep only recent turns in memory per slot.
     while (slot.turns.size > 6) {
       const firstKey = slot.turns.keys().next().value;
       if (firstKey !== undefined) slot.turns.delete(firstKey);
     }
     slot.lastActiveAt = now;
+    lastActiveSpeakerKey = speakerKey;
     knownTurns.set(row.turnId, { speakerKey, text });
   }
 
@@ -181,8 +199,16 @@ function slotDisplay(i: number): { tag: string; text: string } {
   if (s.speakerKey === null || s.turns.size === 0) {
     return { tag: "", text: "" };
   }
-  const combined = Array.from(s.turns.values()).join(" ");
-  return { tag: s.tag, text: wrapLastTwoLines(combined) };
+  // Merge consecutive same-speaker turns, but force a new line whenever a speaker change occurred.
+  const segments: string[] = [];
+  for (const val of s.turns.values()) {
+    if (val.startsWith("\n") || segments.length === 0) {
+      segments.push(val.trim());
+    } else {
+      segments[segments.length - 1] += " " + val.trim();
+    }
+  }
+  return { tag: s.tag, text: wrapLastTwoLines(segments) };
 }
 
 function renderAndSchedulePush(): void {
@@ -288,9 +314,9 @@ async function initGlasses(): Promise<void> {
       new TextContainerProperty({
         containerID: tagId,
         containerName: `tag${i}`,
-        xPosition: 12,
+        xPosition: 8,
         yPosition: y,
-        width: 78,
+        width: 54,
         height: 82,
         content: "",
         isEventCapture: 0,
@@ -298,9 +324,9 @@ async function initGlasses(): Promise<void> {
       new TextContainerProperty({
         containerID: txtId,
         containerName: `txt${i}`,
-        xPosition: 94,
+        xPosition: 66,
         yPosition: y,
-        width: 470,
+        width: 502,
         height: 82,
         content: initialTxt,
         isEventCapture: i === 0 ? 1 : 0,
