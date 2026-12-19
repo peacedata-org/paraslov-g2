@@ -1,0 +1,12 @@
+{
+  "name": "foldwake-lab",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "check": "vp check",
+    "test": "vp test run",
+    "build": "vp build",
+    "package:even": "bun run build && evenhub pack app.json ./dist --sdk-ver 0.0.16 -o foldwake.ehpk"
+  }
+}

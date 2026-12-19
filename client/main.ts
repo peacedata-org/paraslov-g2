@@ -1,0 +1,208 @@
+import {
+  OsEventTypeList as Event,
+  waitForEvenAppBridge,
+  type EvenAppBridge,
+  type EvenHubEvent,
+} from "@evenrealities/even_hub_sdk";
+import { createDisplay } from "./display";
+import { openParasloy, standby, type ParasloyStatus } from "../src/lab/parasloy";
+import { glassesLabel } from "../src/lab/status";
+import type { Preferences } from "../src/lab/preferences";
+import { setupSettings } from "./settings";
+
+const label = (id: string, value: string, ready = false) => {
+  const node = document.getElementById(id)!;
+  if (node.textContent !== value) node.textContent = value;
+  node.toggleAttribute("data-ready", ready);
+};
+const stop = document.querySelector<HTMLButtonElement>("#stop")!;
+const resume = document.querySelector<HTMLButtonElement>("#resume")!;
+const background = document.getElementById("background")!;
+let configure: ((settings: Preferences) => void) | undefined;
+const settings = setupSettings((value) => configure?.(value));
+function status({ connection, framesPerSecond }: ParasloyStatus) {
+  const connected = connection === "connected";
+  const audio = framesPerSecond > 0;
+  label("mic", audio ? "Есть звук" : "Нет звука", audio);
+  label(
+    "link",
+    connected ? "На связи" : connection === "retry" ? "Нет связи" : "Подключение…",
+    connected,
+  );
+  if (connected) {
+    label("title", audio ? "Слушаю" : "Ожидаю звук");
+    label(
+      "hint",
+      audio
+        ? "Субтитры видны только на очках."
+        : "Проверьте подключение очков и доступ Even к микрофону.",
+    );
+  } else {
+    label("title", connection === "retry" ? "Нет соединения" : "Подключение…");
+    label(
+      "hint",
+      "В приложении «Пара слов» откройте «Подключённые устройства» и включите очки G2.",
+    );
+  }
+}
+
+async function run(bridge: EvenAppBridge) {
+  // Don't briefly show a user's own words while the saved visibility loads.
+  await Promise.race([
+    settings.connect(bridge),
+    new Promise((resolve) => setTimeout(resolve, 1500)),
+  ]);
+  const display = await createDisplay(bridge, standby("(o_o)", "Пара слов", "Подключение…"), () =>
+    label("hint", "Не удалось обновить текст. Проверьте соединение с очками."),
+  );
+  let received = false;
+  bridge.onDeviceStatusChanged((device) => {
+    received = true;
+    label("device", glassesLabel(device.connectType));
+  });
+  void bridge
+    .getDeviceInfo()
+    .then((device) => {
+      if (!received) label("device", glassesLabel(device?.status?.connectType));
+    })
+    .catch(() => label("device", "Неизвестно"));
+
+  let ending = false;
+  let paused = false;
+  let stopping: Promise<boolean> | undefined;
+  let click: ReturnType<typeof setTimeout> | undefined;
+  const show = (content: string, textColor = settings.current().brightness) => {
+    const { frame, marker } = settings.current();
+    display.post({ content, textColor, frame, marker });
+    return display.idle();
+  };
+  const start = () =>
+    openParasloy(
+      bridge,
+      show,
+      (value) => {
+        if (!ending && !paused) status(value);
+      },
+      settings.current(),
+    );
+  let session = start();
+  function halt() {
+    stopping ??= session.stop().catch(() => false);
+    return stopping;
+  }
+  function pauseScreen() {
+    const hint =
+      settings.current().tap === "pause"
+        ? "Коснитесь дужки, чтобы продолжить"
+        : "Продолжить можно на телефоне";
+    void show(standby("Пауза", hint));
+  }
+  configure = (value) => {
+    clearTimeout(click);
+    if (ending) return;
+    if (paused) pauseScreen();
+    else session.configure(value);
+  };
+  function restart() {
+    if (ending || !paused || resume.disabled) return;
+    paused = false;
+    stopping = undefined;
+    resume.hidden = true;
+    background.hidden = false;
+    session = start();
+  }
+  async function pause() {
+    if (ending || paused) return;
+    paused = true;
+    resume.disabled = true;
+    label("title", "Ставлю на паузу…");
+    pauseScreen();
+    const off = await halt();
+    if (ending) return;
+    if (!off) stopping = undefined;
+    label("title", "На паузе");
+    label(
+      "hint",
+      off
+        ? "Микрофон выключен. При продолжении начнётся новый разговор."
+        : "Передача звука остановлена. Очки не подтвердили отключение микрофона.",
+    );
+    label("link", "Отключено");
+    label("mic", off ? "Выключен" : "Нет подтверждения");
+    background.hidden = true;
+    resume.disabled = false;
+    resume.hidden = false;
+  }
+  async function end(closePage: boolean) {
+    if (ending) return;
+    ending = true;
+    clearTimeout(click);
+    settings.close();
+    stop.disabled = true;
+    resume.hidden = true;
+    void show(" ");
+    label("title", "Завершаю…");
+    const stopped = await halt();
+    const closed = closePage && (await bridge.shutDownPageContainer(0).catch(() => false));
+    if (!stopped && !closed && closePage) {
+      stopping = undefined;
+      label("title", "Проверьте микрофон");
+      label("hint", "Остановка не подтверждена. Повторите или закройте Even.");
+      stop.textContent = "Повторить остановку";
+      ending = false;
+      stop.disabled = false;
+      return;
+    }
+    label("title", "Разговор завершён");
+    label("hint", "Чтобы начать снова, откройте плагин в Even Hub.");
+    label("mic", stopped ? "Выключен" : "Нет подтверждения");
+    label("link", "Отключено");
+    background.hidden = true;
+    if (closePage && !closed) {
+      void show(standby("Разговор завершён"));
+      label("hint", "Закройте плагин двойным касанием дужки.");
+      ending = false;
+      stop.textContent = "Закрыть плагин";
+      stop.disabled = false;
+      return;
+    }
+    configure = undefined;
+    display.stop();
+    unsubscribe();
+  }
+  function handle(event: EvenHubEvent) {
+    const { sysEvent, textEvent } = event;
+    const type =
+      sysEvent?.eventType ??
+      textEvent?.eventType ??
+      ((sysEvent && !sysEvent.imuData) || textEvent ? Event.CLICK_EVENT : undefined);
+    if (type === Event.DOUBLE_CLICK_EVENT) void end(true);
+    else if (type === Event.SYSTEM_EXIT_EVENT || type === Event.ABNORMAL_EXIT_EVENT)
+      void end(false);
+    else if (!ending) {
+      if (!paused) session.handle(event);
+      if (type === Event.CLICK_EVENT && settings.current().tap !== "none") {
+        clearTimeout(click);
+        click = setTimeout(() => {
+          if (ending) return;
+          if (settings.current().tap === "pause") {
+            if (paused) restart();
+            else void pause();
+          } else if (!paused && settings.current().tap === "clear") session.clear();
+        }, 320);
+      }
+    }
+  }
+  const unsubscribe = bridge.onEvenHubEvent(handle);
+  stop.disabled = false;
+  stop.onclick = () => void end(true);
+  resume.onclick = restart;
+  window.addEventListener("pagehide", () => void end(false), { once: true });
+}
+
+waitForEvenAppBridge()
+  .then(run)
+  .catch(() => {
+    label("title", "Не удалось начать");
+    label("hint", "Подключите очки и снова откройте плагин в Even Hub.");
+  });
