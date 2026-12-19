@@ -25,6 +25,7 @@ type Slot = {
   speakerKey: string | null;
   tag: string;
   turns: Map<string, string>;
+  scrolledOff: number;
   lastActiveAt: number;
 };
 
@@ -42,11 +43,13 @@ const slots: Slot[] = Array.from({ length: LANE_COUNT }, () => ({
   speakerKey: null,
   tag: "",
   turns: new Map(),
+  scrolledOff: 0,
   lastActiveAt: 0,
 }));
 
 const knownTurns = new Map<string, { speakerKey: string; text: string }>();
 let lastActiveSpeakerKey: string | null = null;
+let latestTurnId: string | null = null;
 
 let bridge: EvenAppBridge | null = null;
 const lastSent = new Map<number, string>();
@@ -63,7 +66,7 @@ function shortTag(name?: string | null): string {
   return clean.slice(0, 4);
 }
 
-function wrapLastTwoLines(segments: string[], isStreaming: boolean): string {
+function wrapLines(segments: string[], isStreaming: boolean): string[] {
   const lines: string[] = [];
   const halfLine = Math.floor(MAX_LINE_CHARS / 2);
   for (let s = 0; s < segments.length; s++) {
@@ -107,7 +110,7 @@ function wrapLastTwoLines(segments: string[], isStreaming: boolean): string {
     }
     if (cur) lines.push(cur);
   }
-  return lines.slice(-2).join("\n");
+  return lines;
 }
 
 function findOrAllocateSlot(speakerKey: string, tag: string, now: number): Slot {
@@ -123,6 +126,7 @@ function findOrAllocateSlot(speakerKey: string, tag: string, now: number): Slot 
     empty.speakerKey = speakerKey;
     empty.tag = tag;
     empty.turns.clear();
+    empty.scrolledOff = 0;
     empty.lastActiveAt = now;
     return empty;
   }
@@ -134,6 +138,7 @@ function findOrAllocateSlot(speakerKey: string, tag: string, now: number): Slot 
   oldest.speakerKey = speakerKey;
   oldest.tag = tag;
   oldest.turns.clear();
+  oldest.scrolledOff = 0;
   oldest.lastActiveAt = now;
   return oldest;
 }
@@ -142,6 +147,7 @@ function clearSlot(slot: Slot): void {
   slot.speakerKey = null;
   slot.tag = "";
   slot.turns.clear();
+  slot.scrolledOff = 0;
   slot.lastActiveAt = 0;
 }
 
@@ -149,16 +155,19 @@ function applySnapshot(rows: CaptionRow[]): void {
   const now = Date.now();
   const activeIds = new Set(rows.map((r) => r.turnId));
 
-  // Handle retracted turns (removed from snapshot).
-  for (const [turnId, prev] of knownTurns) {
-    if (!activeIds.has(turnId)) {
-      knownTurns.delete(turnId);
+  // Only treat the latest in-progress turn as retracted if it disappears;
+  // older turns aging out of the server's 6-turn ring must never alter older speaker lanes.
+  if (latestTurnId !== null && !activeIds.has(latestTurnId)) {
+    const prev = knownTurns.get(latestTurnId);
+    knownTurns.delete(latestTurnId);
+    if (prev) {
       const slot = slots.find((s) => s.speakerKey === prev.speakerKey);
       if (slot) {
-        slot.turns.delete(turnId);
+        slot.turns.delete(latestTurnId);
         if (slot.turns.size === 0) clearSlot(slot);
       }
     }
+    latestTurnId = rows.length > 0 ? rows[rows.length - 1].turnId : null;
   }
 
   for (const row of rows) {
@@ -190,13 +199,9 @@ function applySnapshot(rows: CaptionRow[]): void {
           ? `\n${text}`
           : text;
     slot.turns.set(row.turnId, stored);
-    // Keep only recent turns in memory per slot.
-    while (slot.turns.size > 6) {
-      const firstKey = slot.turns.keys().next().value;
-      if (firstKey !== undefined) slot.turns.delete(firstKey);
-    }
     slot.lastActiveAt = now;
     lastActiveSpeakerKey = speakerKey;
+    latestTurnId = row.turnId;
     knownTurns.set(row.turnId, { speakerKey, text });
   }
 
@@ -230,7 +235,13 @@ function slotDisplay(i: number): { tag: string; text: string } {
     }
   }
   const isStreaming = s.speakerKey === lastActiveSpeakerKey;
-  return { tag: s.tag, text: wrapLastTwoLines(segments, isStreaming) };
+  const lines = wrapLines(segments, isStreaming);
+  // Once a line has scrolled off the top, never resurrect it if a trailing turn is relabeled/retracted.
+  if (lines.length - 2 > s.scrolledOff) {
+    s.scrolledOff = lines.length - 2;
+  }
+  const visible = lines.slice(s.scrolledOff).slice(-2);
+  return { tag: s.tag, text: visible.join("\n") };
 }
 
 function renderAndSchedulePush(): void {
