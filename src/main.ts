@@ -11,6 +11,7 @@ import {
 type CaptionRow = {
   turnId: string;
   speakerName?: string | null;
+  speaker?: { id?: string | null } | null;
   text: string;
   isFinal?: boolean;
 };
@@ -20,65 +21,234 @@ type CaptionSnapshot = {
   captions: CaptionRow[];
 };
 
+type Slot = {
+  speakerKey: string | null;
+  tag: string;
+  turns: Map<string, string>;
+  lastActiveAt: number;
+};
+
 const WS_URL = new URLSearchParams(location.search).get("ws") ?? "ws://127.0.0.1:17834";
-const captionEl = document.querySelector<HTMLElement>("#caption")!;
-const statusEl = document.querySelector<HTMLElement>("output")!;
-
-let bridge: EvenAppBridge | null = null;
-let lastSent = "";
-let pendingText: string | null = null;
-let flushing = false;
-let lastFlushAt = 0;
-
-const MAX_G2_CHARS = 150;
+const LANE_COUNT = 3;
+const STALE_MS = 30_000;
+const MAX_LINE_CHARS = 32;
 const MIN_UPGRADE_MS = 200;
 
-function formatRow(r: CaptionRow): string {
-  return r.speakerName ? `${r.speakerName}: ${r.text}` : r.text;
+const laneTagEls = Array.from(document.querySelectorAll<HTMLElement>(".lane-tag"));
+const laneTxtEls = Array.from(document.querySelectorAll<HTMLElement>(".lane-txt"));
+const statusEl = document.querySelector<HTMLElement>("output")!;
+
+const slots: Slot[] = Array.from({ length: LANE_COUNT }, () => ({
+  speakerKey: null,
+  tag: "",
+  turns: new Map(),
+  lastActiveAt: 0,
+}));
+
+const knownTurns = new Map<string, { speakerKey: string; text: string }>();
+
+let bridge: EvenAppBridge | null = null;
+const lastSent = new Map<number, string>();
+let flushTimer: number | null = null;
+let flushing = false;
+let dirty = false;
+
+function shortTag(name?: string | null): string {
+  const clean = (name ?? "").trim();
+  if (!clean) return "С?";
+  const guestMatch = /^Собеседник\s+(\d+)$/i.exec(clean);
+  if (guestMatch) return `С${guestMatch[1]}`.slice(0, 4);
+  if (/^Собеседник$/i.test(clean)) return "С?";
+  return clean.slice(0, 4);
 }
 
-function formatCaptions(rows: CaptionRow[]): string {
-  const nonEmpty = rows.filter((r) => r.text.trim().length > 0);
-  if (nonEmpty.length === 0) return "Ожидание речи…";
-  const last = formatRow(nonEmpty[nonEmpty.length - 1]);
-  if (nonEmpty.length >= 2) {
-    const prev = formatRow(nonEmpty[nonEmpty.length - 2]);
-    const combined = `${prev}\n\n${last}`;
-    if (combined.length <= MAX_G2_CHARS) return combined;
+function wrapLastTwoLines(text: string): string {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "";
+  const lines: string[] = [];
+  let cur = "";
+  for (const w of words) {
+    if (!cur) {
+      cur = w.length <= MAX_LINE_CHARS ? w : w.slice(0, MAX_LINE_CHARS);
+    } else if (cur.length + 1 + w.length <= MAX_LINE_CHARS) {
+      cur += " " + w;
+    } else {
+      lines.push(cur);
+      cur = w.length <= MAX_LINE_CHARS ? w : w.slice(0, MAX_LINE_CHARS);
+    }
   }
-  if (last.length <= MAX_G2_CHARS) return last;
-  const trimmed = last.slice(-(MAX_G2_CHARS - 1));
-  const sp = trimmed.indexOf(" ");
-  return "…" + (sp > 0 && sp < 20 ? trimmed.slice(sp + 1) : trimmed);
+  if (cur) lines.push(cur);
+  return lines.slice(-2).join("\n");
 }
 
-async function pushToGlasses(text: string): Promise<void> {
-  captionEl.textContent = text;
-  if (!bridge || text === lastSent) return;
-  pendingText = text;
-  if (flushing) return;
+function findOrAllocateSlot(speakerKey: string, tag: string, now: number): Slot {
+  // 1. Keep speaker in their existing slot if already assigned.
+  const existing = slots.find((s) => s.speakerKey === speakerKey);
+  if (existing) {
+    existing.tag = tag;
+    return existing;
+  }
+  // 2. Prefer first empty slot (top to bottom).
+  const empty = slots.find((s) => s.speakerKey === null);
+  if (empty) {
+    empty.speakerKey = speakerKey;
+    empty.tag = tag;
+    empty.turns.clear();
+    empty.lastActiveAt = now;
+    return empty;
+  }
+  // 3. Otherwise evict the speaker who spoke longest ago (LRU).
+  let oldest = slots[0];
+  for (let i = 1; i < slots.length; i++) {
+    if (slots[i].lastActiveAt < oldest.lastActiveAt) oldest = slots[i];
+  }
+  oldest.speakerKey = speakerKey;
+  oldest.tag = tag;
+  oldest.turns.clear();
+  oldest.lastActiveAt = now;
+  return oldest;
+}
+
+function clearSlot(slot: Slot): void {
+  slot.speakerKey = null;
+  slot.tag = "";
+  slot.turns.clear();
+  slot.lastActiveAt = 0;
+}
+
+function applySnapshot(rows: CaptionRow[]): void {
+  const now = Date.now();
+  const activeIds = new Set(rows.map((r) => r.turnId));
+
+  // Handle retracted turns (removed from snapshot).
+  for (const [turnId, prev] of knownTurns) {
+    if (!activeIds.has(turnId)) {
+      knownTurns.delete(turnId);
+      const slot = slots.find((s) => s.speakerKey === prev.speakerKey);
+      if (slot) {
+        slot.turns.delete(turnId);
+        if (slot.turns.size === 0) clearSlot(slot);
+      }
+    }
+  }
+
+  for (const row of rows) {
+    const text = row.text.trim();
+    if (!text) continue;
+    const speakerKey = row.speaker?.id || row.speakerName || "unknown";
+    const tag = shortTag(row.speakerName);
+    const prev = knownTurns.get(row.turnId);
+
+    // Only touch slots if this turn is new, changed text, or was relabeled to another speaker.
+    if (prev && prev.speakerKey === speakerKey && prev.text === text) continue;
+
+    if (prev && prev.speakerKey !== speakerKey) {
+      const oldSlot = slots.find((s) => s.speakerKey === prev.speakerKey);
+      if (oldSlot) {
+        oldSlot.turns.delete(row.turnId);
+        if (oldSlot.turns.size === 0) clearSlot(oldSlot);
+      }
+    }
+
+    const slot = findOrAllocateSlot(speakerKey, tag, now);
+    slot.turns.set(row.turnId, text);
+    // Keep only recent turns in memory per slot.
+    while (slot.turns.size > 6) {
+      const firstKey = slot.turns.keys().next().value;
+      if (firstKey !== undefined) slot.turns.delete(firstKey);
+    }
+    slot.lastActiveAt = now;
+    knownTurns.set(row.turnId, { speakerKey, text });
+  }
+
+  renderAndSchedulePush();
+}
+
+function expireStaleSlots(): void {
+  const now = Date.now();
+  let changed = false;
+  for (const slot of slots) {
+    if (slot.speakerKey !== null && now - slot.lastActiveAt >= STALE_MS) {
+      clearSlot(slot);
+      changed = true;
+    }
+  }
+  if (changed) renderAndSchedulePush();
+}
+
+function slotDisplay(i: number): { tag: string; text: string } {
+  const s = slots[i];
+  if (s.speakerKey === null || s.turns.size === 0) {
+    return { tag: "", text: "" };
+  }
+  const combined = Array.from(s.turns.values()).join(" ");
+  return { tag: s.tag, text: wrapLastTwoLines(combined) };
+}
+
+function renderAndSchedulePush(): void {
+  const allEmpty = slots.every((s) => s.speakerKey === null || s.turns.size === 0);
+  for (let i = 0; i < LANE_COUNT; i++) {
+    const { tag, text } = slotDisplay(i);
+    if (laneTagEls[i]) laneTagEls[i].textContent = tag;
+    if (laneTxtEls[i]) laneTxtEls[i].textContent = i === 0 && allEmpty ? "Ожидание речи…" : text;
+  }
+  if (!bridge) return;
+  dirty = true;
+  if (flushTimer === null && !flushing) {
+    flushTimer = window.setTimeout(() => {
+      flushTimer = null;
+      void flushToGlasses();
+    }, MIN_UPGRADE_MS);
+  }
+}
+
+async function flushToGlasses(): Promise<void> {
+  if (!bridge || flushing || !dirty) return;
   flushing = true;
   try {
-    while (pendingText !== null) {
-      const wait = MIN_UPGRADE_MS - (Date.now() - lastFlushAt);
-      if (wait > 0) await new Promise((r) => window.setTimeout(r, wait));
-      const next = pendingText;
-      pendingText = null;
-      if (next === lastSent) continue;
-      await bridge.textContainerUpgrade(
-        new TextContainerUpgrade({
-          containerID: 1,
-          containerName: "caption",
-          contentOffset: 0,
-          contentLength: next.length,
-          content: next,
-        }),
-      );
-      lastSent = next;
-      lastFlushAt = Date.now();
+    while (dirty && bridge) {
+      dirty = false;
+      const allEmpty = slots.every((s) => s.speakerKey === null || s.turns.size === 0);
+      for (let i = 0; i < LANE_COUNT; i++) {
+        const { tag, text } = slotDisplay(i);
+        const displayText = i === 0 && allEmpty ? "Ожидание речи…" : text;
+        const tagId = i * 2 + 1;
+        const txtId = i * 2 + 2;
+
+        if (lastSent.get(tagId) !== tag) {
+          await bridge.textContainerUpgrade(
+            new TextContainerUpgrade({
+              containerID: tagId,
+              containerName: `tag${i}`,
+              contentOffset: 0,
+              contentLength: tag.length,
+              content: tag,
+            }),
+          );
+          lastSent.set(tagId, tag);
+        }
+        if (lastSent.get(txtId) !== displayText) {
+          await bridge.textContainerUpgrade(
+            new TextContainerUpgrade({
+              containerID: txtId,
+              containerName: `txt${i}`,
+              contentOffset: 0,
+              contentLength: displayText.length,
+              content: displayText,
+            }),
+          );
+          lastSent.set(txtId, displayText);
+        }
+      }
     }
   } finally {
     flushing = false;
+    if (dirty && flushTimer === null) {
+      flushTimer = window.setTimeout(() => {
+        flushTimer = null;
+        void flushToGlasses();
+      }, MIN_UPGRADE_MS);
+    }
   }
 }
 
@@ -91,7 +261,7 @@ function connectCaptions(): void {
     try {
       const data = JSON.parse(String(event.data)) as CaptionSnapshot;
       if (Array.isArray(data.captions)) {
-        void pushToGlasses(formatCaptions(data.captions));
+        applySnapshot(data.captions);
       }
     } catch {
       // Ignore malformed frames
@@ -108,22 +278,42 @@ function connectCaptions(): void {
 
 async function initGlasses(): Promise<void> {
   const b = await waitForEvenAppBridge();
-  const initial = captionEl.textContent ?? "Ожидание речи…";
+  const textObject: TextContainerProperty[] = [];
+  for (let i = 0; i < LANE_COUNT; i++) {
+    const y = 12 + i * 90;
+    const tagId = i * 2 + 1;
+    const txtId = i * 2 + 2;
+    const initialTxt = i === 0 ? "Ожидание речи…" : "";
+    textObject.push(
+      new TextContainerProperty({
+        containerID: tagId,
+        containerName: `tag${i}`,
+        xPosition: 12,
+        yPosition: y,
+        width: 78,
+        height: 82,
+        content: "",
+        isEventCapture: 0,
+      }),
+      new TextContainerProperty({
+        containerID: txtId,
+        containerName: `txt${i}`,
+        xPosition: 94,
+        yPosition: y,
+        width: 470,
+        height: 82,
+        content: initialTxt,
+        isEventCapture: i === 0 ? 1 : 0,
+      }),
+    );
+    lastSent.set(tagId, "");
+    lastSent.set(txtId, initialTxt);
+  }
+
   const result = await b.createStartUpPageContainer(
     new CreateStartUpPageContainer({
-      containerTotalNum: 1,
-      textObject: [
-        new TextContainerProperty({
-          containerID: 1,
-          containerName: "caption",
-          xPosition: 16,
-          yPosition: 24,
-          width: 544,
-          height: 240,
-          content: initial,
-          isEventCapture: 1,
-        }),
-      ],
+      containerTotalNum: LANE_COUNT * 2,
+      textObject,
     }),
   );
   if (result !== StartUpPageCreateResult.success) {
@@ -131,17 +321,15 @@ async function initGlasses(): Promise<void> {
     return;
   }
   bridge = b;
-  lastSent = initial;
   b.onEvenHubEvent(({ textEvent, sysEvent }) => {
     if ((textEvent?.eventType ?? sysEvent?.eventType) === OsEventTypeList.DOUBLE_CLICK_EVENT) {
       void b.shutDownPageContainer(0);
     }
   });
-  if (captionEl.textContent && captionEl.textContent !== lastSent) {
-    void pushToGlasses(captionEl.textContent);
-  }
+  renderAndSchedulePush();
 }
 
+window.setInterval(expireStaleSlots, 1000);
 connectCaptions();
 initGlasses().catch(() => {
   statusEl.textContent = `Browser preview mode (${WS_URL}). Open in Even Hub Simulator for glasses display.`;

@@ -3,26 +3,45 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Even Lab · Cyrillic</title>
+    <title>Пара слов · Even G2</title>
     <style>
       body {
         margin: 0 auto;
-        max-width: 36rem;
-        padding: 2rem 1rem;
+        max-width: 40rem;
+        padding: 1.5rem 1rem;
         color: #d3dbd7;
         background: #101413;
         font:
           1rem/1.5 system-ui,
           sans-serif;
       }
-      pre {
-        padding: 1em;
-        color: #81ff92;
+      .hud {
         background: #040605;
+        border: 1px solid #1f3326;
+        border-radius: 8px;
+        padding: 0.75rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+      }
+      .lane {
+        display: grid;
+        grid-template-columns: 4.5rem 1fr;
+        gap: 0.5rem;
+        min-height: 3.2rem;
+        color: #81ff92;
         font:
-          500 clamp(1rem, 5vw, 1.5rem) / 1.4 system-ui,
+          500 1.15rem/1.35 system-ui,
           sans-serif;
+      }
+      .lane-tag {
+        opacity: 0.85;
+        white-space: nowrap;
+      }
+      .lane-txt {
+        margin: 0;
         white-space: pre-wrap;
+        font: inherit;
       }
     </style>
     <script type="module" src="./src/main.ts"></script>
@@ -30,7 +49,20 @@
   <body>
     <main>
       <h1>Пара слов · Even G2</h1>
-      <pre id="caption" lang="ru">Ожидание речи…</pre>
+      <section class="hud" lang="ru">
+        <div class="lane">
+          <span class="lane-tag"></span>
+          <pre class="lane-txt">Ожидание речи…</pre>
+        </div>
+        <div class="lane">
+          <span class="lane-tag"></span>
+          <pre class="lane-txt"></pre>
+        </div>
+        <div class="lane">
+          <span class="lane-tag"></span>
+          <pre class="lane-txt"></pre>
+        </div>
+      </section>
       <output>Connecting to ws://127.0.0.1:17834…</output>
     </main>
   </body>
