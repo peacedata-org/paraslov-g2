@@ -3,35 +3,89 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Even Lab · Cyrillic</title>
+    <title>Пара слов · Even G2</title>
     <style>
       body {
         margin: 0 auto;
-        max-width: 36rem;
-        padding: 2rem 1rem;
+        max-width: 40rem;
+        padding: 1.5rem 1rem;
         color: #d3dbd7;
         background: #101413;
         font:
           1rem/1.5 system-ui,
           sans-serif;
       }
-      pre {
-        padding: 1em;
-        color: #81ff92;
+      .hud {
         background: #040605;
+        border: 1px solid #1f3326;
+        border-radius: 8px;
+        padding: 0.75rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+      }
+      .lane {
+        display: grid;
+        grid-template-columns: 4.5rem 1fr;
+        gap: 0.5rem;
+        min-height: 3.2rem;
+        color: #81ff92;
         font:
-          500 clamp(1rem, 5vw, 1.5rem) / 1.4 system-ui,
+          500 1.15rem/1.35 system-ui,
           sans-serif;
+      }
+      .lane-tag {
+        opacity: 0.85;
+        white-space: pre-line;
+      }
+      .lane-txt {
+        margin: 0;
         white-space: pre-wrap;
+        font: inherit;
+      }
+      .controls {
+        display: flex;
+        gap: 0.5rem;
+        margin: 0.75rem 0;
+      }
+      button {
+        padding: 0.4rem 0.75rem;
+        border: 1px solid #2b4735;
+        border-radius: 6px;
+        background: #16221b;
+        color: #d3dbd7;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: default;
       }
     </style>
     <script type="module" src="./src/main.ts"></script>
   </head>
   <body>
     <main>
-      <h1>Cyrillic test</h1>
-      <pre id="caption" lang="ru">Анна&#10;Всё в порядке. Встреча в 15:30.</pre>
-      <output>Preview only. Open this app in Even Hub to send the sample to your glasses.</output>
+      <h1>Пара слов · Even G2</h1>
+      <section class="hud" lang="ru">
+        <div class="lane">
+          <span class="lane-tag"></span>
+          <pre class="lane-txt">Ожидание речи…</pre>
+        </div>
+        <div class="lane">
+          <span class="lane-tag"></span>
+          <pre class="lane-txt"></pre>
+        </div>
+        <div class="lane">
+          <span class="lane-tag"></span>
+          <pre class="lane-txt"></pre>
+        </div>
+      </section>
+      <div class="controls">
+        <button id="record-btn" type="button">Record WAV + direction</button>
+        <button id="save-btn" type="button" disabled>Save .wav + .direction.jsonl</button>
+      </div>
+      <output>Connecting to ws://127.0.0.1:17834…</output>
     </main>
   </body>
 </html>
