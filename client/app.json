@@ -1,0 +1,21 @@
+{
+  "package_id": "org.peacedata.paraslov",
+  "edition": "202601",
+  "name": "Пара слов",
+  "version": "1.0.0",
+  "min_app_version": "2.2.10",
+  "min_sdk_version": "0.0.16",
+  "entrypoint": "index.html",
+  "permissions": [
+    {
+      "name": "g2-microphone",
+      "desc": "Stream speech from the glasses to the companion app on this phone for live captions."
+    },
+    {
+      "name": "network",
+      "desc": "Send G2 audio and motion to the Android companion and receive live text over loopback on this phone.",
+      "whitelist": ["ws://127.0.0.1:17834"]
+    }
+  ],
+  "supported_languages": ["en"]
+}

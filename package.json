@@ -4,8 +4,13 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev",
+    "lab": "bash scripts/lab.sh",
+    "sim": "evenhub-simulator http://127.0.0.1:5173",
     "check": "vp check",
+    "test": "vp test run",
     "build": "vp build",
+    "package:lab": "vp build lab/probes --base ./ --outDir dist && evenhub pack lab/probes/app.json lab/probes/dist --sdk-ver 0.0.16 -o lab/probes/even-lab.ehpk",
+    "package:client": "vp build client --base ./ --outDir dist && evenhub pack client/app.json client/dist --sdk-ver 0.0.16 -o paraslov.ehpk",
     "package:even": "bun run build && evenhub pack app.json ./dist --sdk-ver 0.0.16 -o even-g2.ehpk"
   },
   "dependencies": {
@@ -13,6 +18,8 @@
   },
   "devDependencies": {
     "@evenrealities/evenhub-cli": "0.3.1",
+    "@evenrealities/evenhub-simulator": "0.9.5",
+    "@types/bun": "1.4.5",
     "vite-plus": "1.10.0"
   },
   "packageManager": "bun@1.4.5"

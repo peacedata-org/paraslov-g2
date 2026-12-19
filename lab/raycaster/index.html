@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#101010" />
+    <title>Foldwake — Even Lab</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>
+          <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M2 12V2h28v28H2V18h14v-5M8 12V8h16v16H8" />
+          </svg>
+          Foldwake
+        </h1>
+        <div class="telemetry">
+          <span id="mode" role="status">Browser</span>
+          <div class="rates">
+            <span title="Local simulation and drawing frames per second"
+              >SIM <b id="fps">—</b> FPS</span
+            >
+            <span title="Successful image updates returned by the SDK per second"
+              >SDK <b id="acks">—</b>/s</span
+            >
+          </div>
+        </div>
+      </header>
+      <section aria-label="Maze">
+        <div class="progress">
+          <h2><span id="level"></span><span id="name"></span></h2>
+          <span id="steps"></span>
+          <button
+            type="button"
+            data-action="restart"
+            title="Restart level (R)"
+            aria-label="Restart level"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 10a8.2 8.2 0 1 1 1 7M4 4v6h6" />
+            </svg>
+          </button>
+        </div>
+        <canvas
+          aria-label="First-person maze. Find the striped gate."
+          width="200"
+          height="100"
+        ></canvas>
+        <p id="message" role="status" class="sr-only"></p>
+        <div class="keys">
+          <button type="button" data-action="left">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 11h10a5 5 0 0 1 5 5v4M10 5l-6 6 6 6" />
+            </svg>
+            Left <kbd>A</kbd>
+          </button>
+          <button type="button" data-action="step">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4m-7 7 7-7 7 7" /></svg>
+            <span id="step-label">Step</span> <kbd>W</kbd>
+          </button>
+          <button type="button" data-action="right">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M19 11H9a5 5 0 0 0-5 5v4M14 5l6 6-6 6" />
+            </svg>
+            Right <kbd>D</kbd>
+          </button>
+        </div>
+      </section>
+      <footer>
+        <span><i class="gate"></i>Find the striped gate</span>
+        <span><i class="dot"></i>Dots mark your trail</span>
+      </footer>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

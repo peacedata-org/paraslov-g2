@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Even Lab · Проверка G2</title>
+    <style>
+      body {
+        margin: 0 auto;
+        max-width: 36rem;
+        padding: 2rem 1rem;
+        color: #d3dbd7;
+        background: #101413;
+        font:
+          1rem/1.5 system-ui,
+          sans-serif;
+      }
+      .connection-status {
+        position: sticky;
+        top: 0;
+        padding: 0.75rem 1rem;
+        border: 1px solid #43564a;
+        border-radius: 0.5rem;
+        background: #18221b;
+      }
+      .connection-status dl {
+        margin: 0;
+      }
+      .connection-status dl div {
+        display: flex;
+        justify-content: space-between;
+        gap: 1rem;
+      }
+      .connection-status dt {
+        font-weight: 600;
+      }
+      .connection-status dd {
+        margin: 0;
+        text-align: right;
+      }
+      .connection-status p {
+        margin: 0.5rem 0 0;
+        font-size: 0.85rem;
+      }
+      pre {
+        padding: 1em;
+        color: #81ff92;
+        background: #040605;
+        font:
+          500 clamp(1rem, 5vw, 1.5rem) / 1.4 system-ui,
+          sans-serif;
+        white-space: pre-wrap;
+      }
+    </style>
+    <script type="module" src="../../src/lab-main.ts"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Even Lab · G2</h1>
+      <section class="connection-status" aria-label="Состояние подключения" aria-live="polite">
+        <dl>
+          <div>
+            <dt>Очки</dt>
+            <dd id="glasses-status">неизвестно</dd>
+          </div>
+          <div>
+            <dt>Микрофон очков</dt>
+            <dd id="microphone-status">нет звука</dd>
+          </div>
+          <div>
+            <dt>Пара слов</dt>
+            <dd id="parasloy-status">нет связи</dd>
+          </div>
+        </dl>
+        <p id="connection-hint">
+          Откройте «Пара слов» и включите Подключённые устройства → Очки Even G2
+        </p>
+      </section>
+      <output>Ожидание Even Hub. Откройте QR в Prototype mode.</output>
+      <pre id="caption">
+Свайп — выбор
+Тап — открыть
+Двойной тап — назад</pre>
+      <p>
+        В разговоре тап переключает «Слоты» и «Ленту», свайп — размер текста. В пробах микрофона тап
+        включает и выключает микрофон (автостоп через 1–3 минуты).
+      </p>
+      <p>
+        «Пара слов»: включите очки в настройках приложения на телефоне. Тап меняет разговор и
+        диктовку, двойной тап возвращает в меню. Звук передаётся локально на телефон до выхода из
+        режима. Остальные реплики тестовые; запись на компьютер доступна только в пунктах «Запись…».
+      </p>
+    </main>
+  </body>
+</html>

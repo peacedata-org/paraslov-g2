@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Пара слов</title>
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="sliders" viewBox="0 0 24 24">
+        <path d="M3 7h5m5 0h8M3 17h10m5 0h3" />
+        <circle cx="10.5" cy="7" r="2.5" />
+        <circle cx="15.5" cy="17" r="2.5" />
+      </symbol>
+      <symbol id="specs" viewBox="0 0 24 24">
+        <path
+          d="M2 12 4 5l2-1m16 8-2-7-2-1M10 13q2-2 4 0M3 11h6q1 0 1 1v2a4 4 0 0 1-8 0v-2q0-1 1-1Zm12 0h6q1 0 1 1v2a4 4 0 0 1-8 0v-2q0-1 1-1Z"
+        />
+      </symbol>
+      <symbol id="mic-icon" viewBox="0 0 24 24">
+        <rect x="9" y="2" width="6" height="13" rx="3" />
+        <path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-3 0h6" />
+      </symbol>
+      <symbol id="speech" viewBox="0 0 24 24">
+        <path
+          d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-9l-5 4v-4H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z M7 9h10M7 12.5h6"
+        />
+      </symbol>
+      <symbol id="next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" /></symbol>
+    </svg>
+    <main>
+      <div id="home">
+        <header>
+          <h1>Пара слов</h1>
+          <button class="icon" id="open" aria-label="Настройки">
+            <svg><use href="#sliders" /></svg>
+          </button>
+        </header>
+        <section class="state" aria-live="polite">
+          <svg class="glasses" viewBox="0 0 280 100" aria-hidden="true">
+            <path
+              stroke-width="4"
+              d="M12 32Q14 19 52 17Q92 14 119 26L132 30Q140 32 148 30L161 26Q188 14 228 17Q266 19 268 32"
+            />
+            <path
+              stroke-width="2.5"
+              d="M16 28Q21 65 34 74Q48 85 85 80Q108 78 117 54L125 32M264 28Q259 65 246 74Q232 85 195 80Q172 78 163 54L155 32M121 43Q140 31 159 43"
+            />
+            <path stroke-width="6" d="M9 29h8m246 0h8" />
+            <path opacity=".4" d="M122 45 116 62m42-17 6 17" />
+            <path
+              id="wave"
+              d="M181 48h3m5-4v8m5-13v18m5-12v6m5-15v24m5-18v12m5-9v6m5-11v16m5-12v8m5-4h3"
+            />
+          </svg>
+          <h2 id="title">Подключение…</h2>
+          <p id="hint">Наденьте очки и откройте плагин в Even Hub.</p>
+        </section>
+        <dl class="group">
+          <div class="row">
+            <dt>
+              <svg><use href="#specs" /></svg>Очки G2
+            </dt>
+            <dd id="device">Проверяем…</dd>
+          </div>
+          <div class="row">
+            <dt>
+              <svg><use href="#speech" /></svg>Пара слов
+            </dt>
+            <dd id="link">Ожидание</dd>
+          </div>
+          <div class="row">
+            <dt>
+              <svg><use href="#mic-icon" /></svg>Микрофон очков
+            </dt>
+            <dd id="mic">Выключен</dd>
+          </div>
+        </dl>
+        <button id="options" class="group row">
+          <span
+            ><svg><use href="#sliders" /></svg>Настройки</span
+          ><svg><use href="#next" /></svg>
+        </button>
+        <footer>
+          <p id="gesture">Двойное касание дужки — выход.</p>
+          <p id="background">При сворачивании микрофон остаётся включён.</p>
+          <button id="resume" class="primary" hidden>Продолжить разговор</button>
+          <button id="stop" class="primary" disabled>Завершить разговор</button>
+        </footer>
+      </div>
+      <div id="settings" hidden>
+        <div class="pin">
+          <header>
+            <button class="icon" id="back" aria-label="Назад">
+              <svg><use href="#next" transform="rotate(180 12 12)" /></svg>
+            </button>
+            <h1>Настройки</h1>
+            <button id="reset">Сбросить</button>
+          </header>
+          <div class="preview" aria-label="Пример субтитров"><div id="sample"></div></div>
+          <p id="notice" role="status" hidden></p>
+        </div>
+        <form id="prefs">
+          <h2>Экран</h2>
+          <div class="group">
+            <fieldset class="row levels">
+              <legend>Яркость текста</legend>
+              <div class="segments">
+                <label><input type="radio" name="brightness" value="1" /><span>1</span></label>
+                <label><input type="radio" name="brightness" value="2" /><span>2</span></label>
+                <label><input type="radio" name="brightness" value="3" /><span>3</span></label>
+                <label><input type="radio" name="brightness" value="4" /><span>4</span></label>
+              </div>
+            </fieldset>
+            <label class="row">Рамка<input name="frame" type="checkbox" role="switch" /></label>
+            <label class="row"
+              >Маркер текущей строки<input name="marker" type="checkbox" role="switch"
+            /></label>
+          </div>
+          <h2>Разговор</h2>
+          <div class="group">
+            <label class="row"
+              >Собеседники<select name="speakers">
+                <option value="faces">Смайлики</option>
+                <option value="numbers">Номера</option>
+                <option value="hidden">Скрыть</option>
+              </select></label
+            >
+            <label class="row"
+              >Направление голоса<input name="direction" type="checkbox" role="switch"
+            /></label>
+            <label class="row"
+              >Показывать мою речь<input name="self" type="checkbox" role="switch"
+            /></label>
+          </div>
+          <h2>При тишине</h2>
+          <div class="group">
+            <label class="row"
+              >Приглушать текст<select name="dim">
+                <option value="5">Через 5 с</option>
+                <option value="12">Через 12 с</option>
+                <option value="30">Через 30 с</option>
+                <option value="0">Никогда</option>
+              </select></label
+            >
+            <label class="row"
+              >Очищать экран<select name="clear">
+                <option value="30">Через 30 с</option>
+                <option value="60">Через 1 мин</option>
+                <option value="300">Через 5 мин</option>
+                <option value="0">Никогда</option>
+              </select></label
+            >
+          </div>
+          <h2>Касания дужки</h2>
+          <div class="group">
+            <label class="row"
+              >Одно касание<select name="tap">
+                <option value="none">Без действия</option>
+                <option value="pause">Пауза</option>
+                <option value="clear">Очистить экран</option>
+              </select></label
+            >
+            <div class="row">Два касания<span class="value">Выход</span></div>
+          </div>
+          <p id="tapNote" hidden>
+            Пауза останавливает передачу звука. Повторное касание начинает новый разговор.
+          </p>
+        </form>
+      </div>
+    </main>
+  </body>
+</html>

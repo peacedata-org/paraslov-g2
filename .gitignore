@@ -5,3 +5,9 @@ dist/
 .env.*
 !.env.example
 .DS_Store
+.pi/aad/
+lab/recordings/
+lab/eval/
+.worktrees/
+*.wav
+*.jsonl

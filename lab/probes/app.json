@@ -1,0 +1,25 @@
+{
+  "package_id": "org.peacedata.eveng2",
+  "edition": "202601",
+  "name": "Even Lab",
+  "version": "0.3.0",
+  "min_app_version": "2.2.10",
+  "min_sdk_version": "0.0.16",
+  "entrypoint": "index.html",
+  "permissions": [
+    {
+      "name": "g2-microphone",
+      "desc": "Measure G2 audio levels after a tap; optionally record to the developer PC for up to 3 minutes."
+    },
+    {
+      "name": "phone-microphone",
+      "desc": "Compare phone audio levels after a tap; optionally record to the developer PC."
+    },
+    {
+      "name": "network",
+      "desc": "Local Пара слов captions and audio bridge; synthetic test captions and opt-in lab recordings to the developer PC on the home LAN.",
+      "whitelist": ["ws://127.0.0.1:17832", "ws://127.0.0.1:17834", "ws://127.0.0.1:17833"]
+    }
+  ],
+  "supported_languages": ["en"]
+}

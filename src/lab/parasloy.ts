@@ -1,0 +1,389 @@
+import {
+  AudioInputSource,
+  AudioSpeakerRole,
+  ImuReportPace,
+  OsEventTypeList as Event,
+  type AudioEvent,
+  type EvenAppBridge,
+  type EvenHubEvent,
+} from "@evenrealities/even_hub_sdk";
+import { decodeSnapshot, nativeMeasure, NATIVE_COLS, type Caption } from "./captions";
+import { brightnessAt, defaults, type Brightness, type Preferences } from "./preferences";
+import { LiveConversation, ownSpeech, SLOT_COUNT } from "./liveConversation";
+import { MotionTracker } from "./motion";
+
+export const PARASLOY_URL = "ws://127.0.0.1:17834/";
+const MAX_BUFFER = 1620 * 10;
+
+// Blank lines and a small indent centre status copy inside the existing native frame.
+// This helper is never applied to the conversation slots.
+export function standby(...lines: string[]) {
+  const body = lines.map(
+    (line) => " ".repeat(Math.max(0, Math.floor((NATIVE_COLS - nativeMeasure(line)) / 2))) + line,
+  );
+  return "\n".repeat(Math.floor((SLOT_COUNT - body.length) / 2)) + body.join("\n");
+}
+type Bridge = Pick<EvenAppBridge, "audioControl"> & Partial<Pick<EvenAppBridge, "imuControl">>;
+
+export type ParasloyStatus = {
+  connection: "inactive" | "connecting" | "connected" | "retry";
+  retrySeconds: number;
+  framesPerSecond: number;
+};
+export const inactiveParasloyStatus = (): ParasloyStatus => ({
+  connection: "inactive",
+  retrySeconds: 0,
+  framesPerSecond: 0,
+});
+
+export function audioFrame(frame: AudioEvent, seq: number, sample: number): ArrayBuffer | null {
+  if (frame.audioPcm.length !== 1600) return null;
+  const buffer = new ArrayBuffer(1620);
+  const view = new DataView(buffer);
+  view.setUint8(0, 1);
+  view.setUint8(1, 1);
+  view.setUint8(
+    2,
+    frame.speakerRole === AudioSpeakerRole.Self
+      ? 1
+      : frame.speakerRole === AudioSpeakerRole.Other
+        ? 2
+        : 0,
+  );
+  view.setUint32(4, seq, true);
+  view.setBigUint64(8, BigInt(sample), true);
+  const direction = frame.direction;
+  view.setInt16(
+    16,
+    typeof direction === "number" && Number.isFinite(direction) && Math.abs(direction) <= 90
+      ? Math.round(direction)
+      : -32768,
+    true,
+  );
+  view.setUint16(18, 800, true);
+  new Uint8Array(buffer, 20).set(frame.audioPcm);
+  return buffer;
+}
+
+export function openParasloy(
+  bridge: Bridge,
+  show: (text: string, brightness: Brightness) => void | Promise<void>,
+  onStatus: (status: ParasloyStatus) => void = () => {},
+  initial: Preferences = defaults,
+) {
+  let settings = initial;
+  let stopped = false;
+  let lastWords = "";
+  let changedAt = 0;
+  let socket: WebSocket | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let delay = 500;
+  let seq = 0,
+    sample = 0;
+  let gap = false;
+  let lastSnapshot = 0,
+    lastMessage = 0,
+    connectingAt = 0;
+  const conversation = new LiveConversation();
+  let screen = "";
+  let queued: Caption[] | undefined;
+  let snapshot: Caption[] = [];
+  let cleared = false;
+  function clearScreen() {
+    snapshot = [];
+    cleared = false;
+    queued = undefined;
+    conversation.reset();
+    screen = "";
+    lastWords = "";
+  }
+  let connection: ParasloyStatus["connection"] = "connecting";
+  let retryAt = 0;
+  let connectedAt = 0;
+  let lastFrameAt = 0;
+  let frames: number[] = [];
+  let lastStatus = "";
+  function publish() {
+    const now = Date.now();
+    frames = frames.filter((time) => now - time < 1000);
+    const next: ParasloyStatus = {
+      connection,
+      retrySeconds: connection === "retry" ? Math.max(0, Math.ceil((retryAt - now) / 1000)) : 0,
+      framesPerSecond: frames.length,
+    };
+    const serialized = JSON.stringify(next);
+    if (serialized !== lastStatus) {
+      lastStatus = serialized;
+      onStatus(next);
+    }
+  }
+  let microphoneDenied = false;
+  let lastColor = 4;
+  let painting = false;
+  let lastShown = "",
+    lastDisplay = -Infinity;
+  let displayTimer: ReturnType<typeof setTimeout> | undefined;
+  const motion = new MotionTracker();
+  let openingSettled = false;
+  const opening = bridge.audioControl(true, AudioInputSource.Glasses).catch(() => false);
+  const imuOpening = bridge.imuControl?.(true, ImuReportPace.P100).catch(() => false);
+  void opening.then((ok) => {
+    openingSettled = true;
+    if (!ok && !stopped) {
+      microphoneDenied = true;
+      render();
+    }
+  });
+
+  function render() {
+    if (stopped || displayTimer || painting) return;
+    const wait = 250 - (Date.now() - lastDisplay);
+    if (wait > 0) {
+      displayTimer = setTimeout(() => {
+        displayTimer = undefined;
+        render();
+      }, wait);
+      return;
+    }
+    // Only advance the ring for a snapshot that can actually be painted.
+    // A longer partial can be superseded during throttling or a slow SDK call.
+    if (queued) {
+      screen = conversation.update(queued, settings);
+      if (screen) cleared = false;
+      queued = undefined;
+    }
+    const now = Date.now();
+    const silence = now - changedAt;
+    if (screen && settings.clear && silence >= settings.clear * 1000) {
+      conversation.clear();
+      screen = "";
+      cleared = true;
+    }
+    const color = screen ? brightnessAt(settings, silence) : settings.brightness;
+    let pending: string;
+    if (screen) pending = screen;
+    else if (connection === "retry")
+      pending = standby("(T_T)", "Нет соединения", "Откройте «Пара слов» на телефоне");
+    else if (connection !== "connected") pending = standby("(o_o)", "Пара слов", "Подключение…");
+    else if (microphoneDenied)
+      pending = standby(
+        "Нет доступа к микрофону",
+        "Разрешите его в Even",
+        "и откройте плагин снова",
+      );
+    else if (now - Math.max(connectedAt, lastFrameAt) > 3000)
+      pending = standby("Пара слов", "нет звука с очков", "Проверьте подключение");
+    else if (cleared) pending = " ";
+    else if (!frames.length) pending = standby("(o_o)", "Подключаю микрофон…");
+    else pending = standby("(^_^)", "Слушаю");
+    if (pending === lastShown && lastColor === color) return;
+    lastColor = color;
+    lastShown = pending;
+    lastDisplay = now;
+    const sent = show(pending, color);
+    if (sent) {
+      painting = true;
+      const ready = () => {
+        painting = false;
+        if (queued || !screen || !lastShown) render();
+      };
+      void sent.then(ready, ready);
+    }
+  }
+  function send(value: object) {
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));
+  }
+  function connect() {
+    if (stopped) return;
+    connection = "connecting";
+    publish();
+    render();
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(PARASLOY_URL);
+    } catch {
+      schedule();
+      return;
+    }
+    socket = ws;
+    connectingAt = Date.now();
+    ws.onopen = () => {
+      if (stopped || socket !== ws) return;
+      seq = 0;
+      sample = 0;
+      gap = true;
+      lastMessage = Date.now();
+      lastSnapshot = 0;
+      connection = "connected";
+      connectedAt = Date.now();
+      publish();
+      send({ type: "start", mode: "conversation" });
+      render();
+    };
+    ws.onmessage = (event) => {
+      if (stopped || socket !== ws) return;
+      lastMessage = Date.now();
+      const rows = decodeSnapshot(event.data);
+      if (!rows) {
+        // Never drop the link over one bad message: the next snapshot replaces it anyway.
+        if (!isControlMessage(event.data)) console.warn("parasloy: bad snapshot");
+        return;
+      }
+      lastSnapshot = Date.now();
+      delay = 500;
+      const words = rows
+        .filter((row) => !row.muted && (settings.self || !ownSpeech(row)))
+        .map((row) => row.text.trim())
+        .filter(Boolean)
+        .join(" ");
+      if (words !== lastWords) {
+        lastWords = words;
+        changedAt = lastSnapshot;
+      }
+      if (rows.some((row) => !row.muted && row.text.trim())) {
+        if (!cleared || words) snapshot = queued = rows;
+      } else clearScreen();
+      render();
+    };
+    ws.onerror = () => ws.close();
+    ws.onclose = () => {
+      if (socket !== ws || stopped) return;
+      socket = undefined;
+      clearScreen();
+      schedule();
+    };
+  }
+  function schedule() {
+    if (stopped || retry) return;
+    const wait = delay;
+    delay = Math.min(delay * 2, 8000);
+    connection = "retry";
+    retryAt = Date.now() + wait;
+    publish();
+    render();
+    retry = setTimeout(() => {
+      retry = undefined;
+      connect();
+    }, wait);
+  }
+  const tick = setInterval(() => {
+    publish();
+    render();
+    if (socket?.readyState === 0 && Date.now() - connectingAt > 12000) socket.close();
+    if (socket?.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    if (lastSnapshot && now - lastSnapshot > 5000) {
+      lastSnapshot = 0;
+      clearScreen();
+      render();
+    }
+    if (now - lastMessage > 12000) {
+      socket.close();
+      return;
+    }
+    const reading = motion.reading(performance.now());
+    if (socket.bufferedAmount <= MAX_BUFFER)
+      send({
+        type: "head",
+        sample,
+        motion: reading.state ?? "still",
+        roll: Number.isFinite(reading.roll) ? Math.round(reading.roll) : 0,
+      });
+  }, 200);
+  connect();
+  return {
+    configure(next: Preferences) {
+      if (stopped) return;
+      if (!cleared && next.self !== settings.self && snapshot.length) queued = snapshot;
+      settings = next;
+      screen = conversation.render(settings);
+      lastShown = "";
+      render();
+    },
+    clear() {
+      if (stopped) return;
+      if (queued) conversation.update(queued, settings);
+      queued = undefined;
+      conversation.clear();
+      cleared = true;
+      screen = "";
+      render();
+    },
+    handle(event: EvenHubEvent) {
+      const imu = event.sysEvent?.imuData;
+      if (
+        event.sysEvent?.eventType === Event.IMU_DATA_REPORT &&
+        imu &&
+        typeof imu.x === "number" &&
+        typeof imu.y === "number" &&
+        typeof imu.z === "number"
+      )
+        motion.add({ x: imu.x, y: imu.y, z: imu.z }, performance.now());
+      const frame = event.audioEvent;
+      if (!frame || frame.source !== AudioInputSource.Glasses) return;
+      lastFrameAt = Date.now();
+      frames.push(lastFrameAt);
+      publish();
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      const encoded = audioFrame(frame, seq, sample);
+      // Advance the clock for every valid input, including dropped frames.
+      if (!encoded) {
+        gap = true;
+        return;
+      }
+      seq = (seq + 1) >>> 0;
+      sample += 800;
+      if (socket.bufferedAmount > MAX_BUFFER) {
+        gap = true;
+        return;
+      }
+      if (gap) {
+        send({ type: "gap" });
+        gap = false;
+      }
+      socket.send(encoded);
+    },
+    async stop() {
+      if (stopped) return bridge.audioControl(false).catch(() => false);
+      stopped = true;
+      clearScreen();
+      lastShown = "";
+      onStatus(inactiveParasloyStatus());
+      clearInterval(tick);
+      clearTimeout(retry);
+      clearTimeout(displayTimer);
+      send({ type: "stop" });
+      socket?.close();
+      socket = undefined;
+      const pendingOpen = !openingSettled;
+      const closed = await bridge.audioControl(false).catch(() => false);
+      const opened = await opening;
+      // Closing an already stopped microphone can return false. Only repeat
+      // when a late open might have raced the first close, or it failed.
+      const closedAfterOpen =
+        opened && (pendingOpen || !closed)
+          ? await bridge.audioControl(false).catch(() => false)
+          : closed;
+      if (imuOpening) {
+        await imuOpening;
+        await bridge.imuControl?.(false).catch(() => false);
+      }
+      return closedAfterOpen;
+    },
+  };
+}
+
+/** Valid JSON with a string `type` (heartbeat, gap, …) that isn't a snapshot: ignore, don't drop the link. */
+export function isControlMessage(data: unknown): boolean {
+  if (typeof data !== "string") return false;
+  try {
+    const value: unknown = JSON.parse(data);
+    return (
+      typeof value === "object" &&
+      value !== null &&
+      typeof (value as { type?: unknown }).type === "string"
+    );
+  } catch {
+    return false;
+  }
+}
