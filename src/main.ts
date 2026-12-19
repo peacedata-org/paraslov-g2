@@ -28,11 +28,28 @@ let bridge: EvenAppBridge | null = null;
 let lastSent = "";
 let pendingText: string | null = null;
 let flushing = false;
+let lastFlushAt = 0;
+
+const MAX_G2_CHARS = 150;
+const MIN_UPGRADE_MS = 200;
+
+function formatRow(r: CaptionRow): string {
+  return r.speakerName ? `${r.speakerName}: ${r.text}` : r.text;
+}
 
 function formatCaptions(rows: CaptionRow[]): string {
-  const tail = rows.filter((r) => r.text.trim().length > 0).slice(-3);
-  if (tail.length === 0) return "Ожидание речи…";
-  return tail.map((r) => (r.speakerName ? `${r.speakerName}\n${r.text}` : r.text)).join("\n\n");
+  const nonEmpty = rows.filter((r) => r.text.trim().length > 0);
+  if (nonEmpty.length === 0) return "Ожидание речи…";
+  const last = formatRow(nonEmpty[nonEmpty.length - 1]);
+  if (nonEmpty.length >= 2) {
+    const prev = formatRow(nonEmpty[nonEmpty.length - 2]);
+    const combined = `${prev}\n\n${last}`;
+    if (combined.length <= MAX_G2_CHARS) return combined;
+  }
+  if (last.length <= MAX_G2_CHARS) return last;
+  const trimmed = last.slice(-(MAX_G2_CHARS - 1));
+  const sp = trimmed.indexOf(" ");
+  return "…" + (sp > 0 && sp < 20 ? trimmed.slice(sp + 1) : trimmed);
 }
 
 async function pushToGlasses(text: string): Promise<void> {
@@ -43,6 +60,8 @@ async function pushToGlasses(text: string): Promise<void> {
   flushing = true;
   try {
     while (pendingText !== null) {
+      const wait = MIN_UPGRADE_MS - (Date.now() - lastFlushAt);
+      if (wait > 0) await new Promise((r) => window.setTimeout(r, wait));
       const next = pendingText;
       pendingText = null;
       if (next === lastSent) continue;
@@ -56,6 +75,7 @@ async function pushToGlasses(text: string): Promise<void> {
         }),
       );
       lastSent = next;
+      lastFlushAt = Date.now();
     }
   } finally {
     flushing = false;
