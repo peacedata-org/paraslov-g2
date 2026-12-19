@@ -63,23 +63,30 @@ function shortTag(name?: string | null): string {
   return clean.slice(0, 4);
 }
 
-function wrapLastTwoLines(segments: string[]): string {
+function wrapLastTwoLines(segments: string[], isStreaming: boolean): string {
   const lines: string[] = [];
-  for (const seg of segments) {
-    const words = seg.trim().split(/\s+/).filter(Boolean);
+  const halfLine = Math.floor(MAX_LINE_CHARS / 2);
+  for (let s = 0; s < segments.length; s++) {
+    const words = segments[s].trim().split(/\s+/).filter(Boolean);
     if (words.length === 0) continue;
+    const isLastSeg = s === segments.length - 1;
     let cur = "";
-    for (const w of words) {
+    for (let wi = 0; wi < words.length; wi++) {
+      const w = words[wi];
+      const isTrailingWord =
+        isStreaming && isLastSeg && wi === words.length - 1 && !/[.!?]["»”)]*$/.test(w);
+      // Reserve headroom for the currently-streaming word so it doesn't start on line 1 then jump to line 2.
+      const limit = isTrailingWord ? MAX_LINE_CHARS - 7 : MAX_LINE_CHARS;
       if (!cur) {
         cur = w.length <= MAX_LINE_CHARS ? w : w.slice(0, MAX_LINE_CHARS);
-      } else if (cur.length + 1 + w.length <= MAX_LINE_CHARS) {
+      } else if (cur.length + 1 + w.length <= limit) {
         cur += " " + w;
       } else {
         lines.push(cur);
         cur = w.length <= MAX_LINE_CHARS ? w : w.slice(0, MAX_LINE_CHARS);
       }
-      // Start a fresh line after a full stop / sentence end (. ! ?).
-      if (/[.!?]["»”)]*$/.test(w)) {
+      // Break after a full stop only if the line is at least half full; otherwise keep writing on it.
+      if (/[.!?]["»”)]*$/.test(w) && cur.length >= halfLine) {
         lines.push(cur);
         cur = "";
       }
@@ -208,7 +215,8 @@ function slotDisplay(i: number): { tag: string; text: string } {
       segments[segments.length - 1] += " " + val.trim();
     }
   }
-  return { tag: s.tag, text: wrapLastTwoLines(segments) };
+  const isStreaming = s.speakerKey === lastActiveSpeakerKey;
+  return { tag: s.tag, text: wrapLastTwoLines(segments, isStreaming) };
 }
 
 function renderAndSchedulePush(): void {
