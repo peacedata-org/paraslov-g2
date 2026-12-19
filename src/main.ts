@@ -1,10 +1,13 @@
 import {
+  AudioInputSource,
+  AudioSpeakerRole,
   CreateStartUpPageContainer,
   OsEventTypeList,
   StartUpPageCreateResult,
   TextContainerProperty,
   TextContainerUpgrade,
   waitForEvenAppBridge,
+  type AudioEvent,
   type EvenAppBridge,
 } from "@evenrealities/even_hub_sdk";
 
@@ -14,6 +17,7 @@ type CaptionRow = {
   speaker?: { id?: string | null } | null;
   text: string;
   isFinal?: boolean;
+  direction?: number | null;
 };
 
 type CaptionSnapshot = {
@@ -24,9 +28,17 @@ type CaptionSnapshot = {
 type Slot = {
   speakerKey: string | null;
   tag: string;
+  direction: number | null;
   turns: Map<string, string>;
   scrolledOff: number;
   lastActiveAt: number;
+};
+
+type DirectionLogRow = {
+  seq: number;
+  startSample: number;
+  direction: number | null;
+  role: string;
 };
 
 const WS_URL = new URLSearchParams(location.search).get("ws") ?? "ws://127.0.0.1:17834";
@@ -34,14 +46,19 @@ const LANE_COUNT = 3;
 const STALE_MS = 30_000;
 const MAX_LINE_CHARS = 44;
 const MIN_UPGRADE_MS = 200;
+const G2_FRAME_SAMPLES = 800; // 50 ms @ 16 kHz (matches G2Protocol.kt)
+const G2_FRAME_BYTES = G2_FRAME_SAMPLES * 2;
 
 const laneTagEls = Array.from(document.querySelectorAll<HTMLElement>(".lane-tag"));
 const laneTxtEls = Array.from(document.querySelectorAll<HTMLElement>(".lane-txt"));
 const statusEl = document.querySelector<HTMLElement>("output")!;
+const recordBtn = document.querySelector<HTMLButtonElement>("#record-btn");
+const saveBtn = document.querySelector<HTMLButtonElement>("#save-btn");
 
 const slots: Slot[] = Array.from({ length: LANE_COUNT }, () => ({
   speakerKey: null,
   tag: "",
+  direction: null,
   turns: new Map(),
   scrolledOff: 0,
   lastActiveAt: 0,
@@ -52,10 +69,19 @@ let lastActiveSpeakerKey: string | null = null;
 let latestTurnId: string | null = null;
 
 let bridge: EvenAppBridge | null = null;
+let activeWs: WebSocket | null = null;
 const lastSent = new Map<number, string>();
 let flushTimer: number | null = null;
 let flushing = false;
 let dirty = false;
+
+// G2 audio uplink + direction sidecar recorder state
+let audioSeq = 0;
+let audioStartSample = 0;
+let pcmCarry = new Uint8Array(0);
+let recording = false;
+let recordedPcmChunks: Uint8Array<ArrayBuffer>[] = [];
+let recordedDirections: DirectionLogRow[] = [];
 
 function shortTag(name?: string | null): string {
   const clean = (name ?? "").trim();
@@ -64,6 +90,16 @@ function shortTag(name?: string | null): string {
   if (guestMatch) return `С${guestMatch[1]}`.slice(0, 4);
   if (/^Собеседник$/i.test(clean)) return "С?";
   return clean.slice(0, 4);
+}
+
+/** Map G2 azimuth (-90 = far left, 0 = ahead, +90 = far right) to a clean directional arrow. */
+function directionArrow(deg: number | null): string {
+  if (deg === null || !Number.isFinite(deg)) return "";
+  if (deg <= -50) return "←";
+  if (deg <= -18) return "↖";
+  if (deg < 18) return "↑";
+  if (deg < 50) return "↗";
+  return "→";
 }
 
 function wrapLines(segments: string[], isStreaming: boolean): string[] {
@@ -125,6 +161,7 @@ function findOrAllocateSlot(speakerKey: string, tag: string, now: number): Slot 
   if (empty) {
     empty.speakerKey = speakerKey;
     empty.tag = tag;
+    empty.direction = null;
     empty.turns.clear();
     empty.scrolledOff = 0;
     empty.lastActiveAt = now;
@@ -137,6 +174,7 @@ function findOrAllocateSlot(speakerKey: string, tag: string, now: number): Slot 
   }
   oldest.speakerKey = speakerKey;
   oldest.tag = tag;
+  oldest.direction = null;
   oldest.turns.clear();
   oldest.scrolledOff = 0;
   oldest.lastActiveAt = now;
@@ -146,6 +184,7 @@ function findOrAllocateSlot(speakerKey: string, tag: string, now: number): Slot 
 function clearSlot(slot: Slot): void {
   slot.speakerKey = null;
   slot.tag = "";
+  slot.direction = null;
   slot.turns.clear();
   slot.scrolledOff = 0;
   slot.lastActiveAt = 0;
@@ -175,10 +214,22 @@ function applySnapshot(rows: CaptionRow[]): void {
     if (!text) continue;
     const speakerKey = row.speaker?.id || row.speakerName || "unknown";
     const tag = shortTag(row.speakerName);
+    const dir =
+      typeof row.direction === "number" && row.direction >= -90 && row.direction <= 90
+        ? row.direction
+        : null;
     const prev = knownTurns.get(row.turnId);
 
-    // Only touch slots if this turn is new, changed text, or was relabeled to another speaker.
-    if (prev && prev.speakerKey === speakerKey && prev.text === text) continue;
+    // Update direction even if text itself hasn't changed yet.
+    if (prev && prev.speakerKey === speakerKey && prev.text === text) {
+      if (dir !== null) {
+        const slot = slots.find((s) => s.speakerKey === speakerKey);
+        if (slot)
+          slot.direction =
+            slot.direction === null ? dir : Math.round(slot.direction * 0.6 + dir * 0.4);
+      }
+      continue;
+    }
 
     if (prev && prev.speakerKey !== speakerKey) {
       const oldSlot = slots.find((s) => s.speakerKey === prev.speakerKey);
@@ -189,6 +240,9 @@ function applySnapshot(rows: CaptionRow[]): void {
     }
 
     const slot = findOrAllocateSlot(speakerKey, tag, now);
+    if (dir !== null) {
+      slot.direction = slot.direction === null ? dir : Math.round(slot.direction * 0.6 + dir * 0.4);
+    }
     const speakerChanged = lastActiveSpeakerKey !== null && lastActiveSpeakerKey !== speakerKey;
     const isNewTurn = !slot.turns.has(row.turnId);
     // Prefix with a newline sentinel when returning to this speaker after another speaker talked.
@@ -241,7 +295,9 @@ function slotDisplay(i: number): { tag: string; text: string } {
     s.scrolledOff = lines.length - 2;
   }
   const visible = lines.slice(s.scrolledOff).slice(-2);
-  return { tag: s.tag, text: visible.join("\n") };
+  const arrow = directionArrow(s.direction);
+  const tagText = arrow ? `${s.tag}\n${arrow}` : s.tag;
+  return { tag: tagText, text: visible.join("\n") };
 }
 
 function renderAndSchedulePush(): void {
@@ -311,10 +367,128 @@ async function flushToGlasses(): Promise<void> {
   }
 }
 
+/** Pack one 800-sample (50 ms) G2 audio frame matching G2Protocol.kt's 20-byte LE header + PCM. */
+function packG2AudioFrame(
+  pcmBytes: Uint8Array,
+  seq: number,
+  startSample: number,
+  direction: number | null,
+  role: AudioSpeakerRole,
+): ArrayBuffer {
+  const buf = new ArrayBuffer(20 + G2_FRAME_BYTES);
+  const view = new DataView(buf);
+  view.setUint8(0, 1); // version
+  view.setUint8(1, 1); // audio frame
+  view.setUint8(2, role === AudioSpeakerRole.Self ? 1 : role === AudioSpeakerRole.Other ? 2 : 0);
+  view.setUint8(3, 0);
+  view.setUint32(4, seq >>> 0, true);
+  view.setBigInt64(8, BigInt(startSample), true);
+  const clampedDir =
+    direction !== null && direction >= -90 && direction <= 90 ? Math.round(direction) : -32768;
+  view.setInt16(16, clampedDir, true);
+  view.setInt16(18, G2_FRAME_SAMPLES, true);
+  new Uint8Array(buf, 20).set(pcmBytes.subarray(0, G2_FRAME_BYTES));
+  return buf;
+}
+
+function handleGlassesAudio(ev: AudioEvent): void {
+  const incoming = ev.audioPcm;
+  if (!incoming || incoming.length === 0) return;
+  const merged = new Uint8Array(pcmCarry.length + incoming.length);
+  merged.set(pcmCarry, 0);
+  merged.set(incoming, pcmCarry.length);
+
+  let offset = 0;
+  while (offset + G2_FRAME_BYTES <= merged.length) {
+    const slice = merged.slice(offset, offset + G2_FRAME_BYTES);
+    const seq = audioSeq++;
+    const startSample = audioStartSample;
+    audioStartSample += G2_FRAME_SAMPLES;
+    const dir =
+      typeof ev.direction === "number" && ev.direction >= -90 && ev.direction <= 90
+        ? Math.round(ev.direction)
+        : null;
+
+    if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+      activeWs.send(packG2AudioFrame(slice, seq, startSample, dir, ev.speakerRole));
+    }
+    if (recording) {
+      recordedPcmChunks.push(slice);
+      recordedDirections.push({
+        seq,
+        startSample,
+        direction: dir,
+        role: ev.speakerRole ?? AudioSpeakerRole.Unknown,
+      });
+    }
+    offset += G2_FRAME_BYTES;
+  }
+  pcmCarry = merged.slice(offset);
+}
+
+function buildWavBlob(chunks: Uint8Array<ArrayBuffer>[]): Blob {
+  const dataBytes = chunks.reduce((sum, c) => sum + c.length, 0);
+  const header = new ArrayBuffer(44);
+  const v = new DataView(header);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  v.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); // PCM
+  v.setUint16(22, 1, true); // mono
+  v.setUint32(24, 16000, true);
+  v.setUint32(28, 32000, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  writeStr(36, "data");
+  v.setUint32(40, dataBytes, true);
+  return new Blob([header, ...chunks], { type: "audio/wav" });
+}
+
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function initRecorderControls(): void {
+  recordBtn?.addEventListener("click", () => {
+    recording = !recording;
+    if (recording) {
+      recordedPcmChunks = [];
+      recordedDirections = [];
+      recordBtn.textContent = "Stop recording";
+      if (saveBtn) saveBtn.disabled = true;
+    } else {
+      recordBtn.textContent = "Record WAV + direction";
+      if (saveBtn) saveBtn.disabled = recordedDirections.length === 0;
+    }
+  });
+  saveBtn?.addEventListener("click", () => {
+    if (recordedDirections.length === 0) return;
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    downloadBlob(buildWavBlob(recordedPcmChunks), `g2-${stamp}.wav`);
+    const jsonl = recordedDirections.map((r) => JSON.stringify(r)).join("\n") + "\n";
+    downloadBlob(
+      new Blob([jsonl], { type: "application/x-ndjson" }),
+      `g2-${stamp}.direction.jsonl`,
+    );
+  });
+}
+
 function connectCaptions(): void {
   const ws = new WebSocket(WS_URL);
   ws.addEventListener("open", () => {
+    activeWs = ws;
     statusEl.textContent = `Connected to ${WS_URL}`;
+    ws.send(JSON.stringify({ type: "start", mode: "conversation" }));
   });
   ws.addEventListener("message", (event) => {
     try {
@@ -327,6 +501,7 @@ function connectCaptions(): void {
     }
   });
   ws.addEventListener("close", () => {
+    if (activeWs === ws) activeWs = null;
     statusEl.textContent = `Waiting for ${WS_URL}…`;
     window.setTimeout(connectCaptions, 1500);
   });
@@ -380,14 +555,24 @@ async function initGlasses(): Promise<void> {
     return;
   }
   bridge = b;
-  b.onEvenHubEvent(({ textEvent, sysEvent }) => {
+  b.onEvenHubEvent(({ textEvent, sysEvent, audioEvent }) => {
+    if (audioEvent) {
+      handleGlassesAudio(audioEvent);
+    }
     if ((textEvent?.eventType ?? sysEvent?.eventType) === OsEventTypeList.DOUBLE_CLICK_EVENT) {
+      void b.audioControl(false);
+      if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+        activeWs.send(JSON.stringify({ type: "stop" }));
+      }
       void b.shutDownPageContainer(0);
     }
   });
+  // Open glasses mic when running on real G2 hardware (ignored gracefully in simulator).
+  void b.audioControl(true, AudioInputSource.Glasses).catch(() => {});
   renderAndSchedulePush();
 }
 
+initRecorderControls();
 window.setInterval(expireStaleSlots, 1000);
 connectCaptions();
 initGlasses().catch(() => {

@@ -36,12 +36,30 @@
       }
       .lane-tag {
         opacity: 0.85;
-        white-space: nowrap;
+        white-space: pre-line;
       }
       .lane-txt {
         margin: 0;
         white-space: pre-wrap;
         font: inherit;
+      }
+      .controls {
+        display: flex;
+        gap: 0.5rem;
+        margin: 0.75rem 0;
+      }
+      button {
+        padding: 0.4rem 0.75rem;
+        border: 1px solid #2b4735;
+        border-radius: 6px;
+        background: #16221b;
+        color: #d3dbd7;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: default;
       }
     </style>
     <script type="module" src="./src/main.ts"></script>
@@ -63,6 +81,10 @@
           <pre class="lane-txt"></pre>
         </div>
       </section>
+      <div class="controls">
+        <button id="record-btn" type="button">Record WAV + direction</button>
+        <button id="save-btn" type="button" disabled>Save .wav + .direction.jsonl</button>
+      </div>
       <output>Connecting to ws://127.0.0.1:17834…</output>
     </main>
   </body>
