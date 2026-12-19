@@ -98,8 +98,9 @@ function wrapLastTwoLines(segments: string[], isStreaming: boolean): string {
         lines.push(cur);
         cur = w.length <= MAX_LINE_CHARS ? w : w.slice(0, MAX_LINE_CHARS);
       }
-      // Break after a full stop only if the line is at least half full; otherwise keep writing on it.
-      if (/[.!?]["»”)]*$/.test(w) && cur.length >= halfLine) {
+      // Close the line once it is visually full (leaving no tiny sliver for 1-3 char words)
+      // or after a full stop once the line is at least half full.
+      if (cur.length >= MAX_LINE_CHARS - 4 || (/[.!?]["»”)]*$/.test(w) && cur.length >= halfLine)) {
         lines.push(cur);
         cur = "";
       }
