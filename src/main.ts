@@ -31,7 +31,7 @@ type Slot = {
 const WS_URL = new URLSearchParams(location.search).get("ws") ?? "ws://127.0.0.1:17834";
 const LANE_COUNT = 3;
 const STALE_MS = 30_000;
-const MAX_LINE_CHARS = 39;
+const MAX_LINE_CHARS = 44;
 const MIN_UPGRADE_MS = 200;
 
 const laneTagEls = Array.from(document.querySelectorAll<HTMLElement>(".lane-tag"));
@@ -67,19 +67,32 @@ function wrapLastTwoLines(segments: string[], isStreaming: boolean): string {
   const lines: string[] = [];
   const halfLine = Math.floor(MAX_LINE_CHARS / 2);
   for (let s = 0; s < segments.length; s++) {
-    const words = segments[s].trim().split(/\s+/).filter(Boolean);
+    const raw = segments[s];
+    const endsWithSpace = /\s$/.test(raw);
+    const words = raw.trim().split(/\s+/).filter(Boolean);
     if (words.length === 0) continue;
     const isLastSeg = s === segments.length - 1;
     let cur = "";
     for (let wi = 0; wi < words.length; wi++) {
       const w = words[wi];
-      const isTrailingWord =
-        isStreaming && isLastSeg && wi === words.length - 1 && !/[.!?]["»”)]*$/.test(w);
-      // Reserve headroom for the currently-streaming word so it doesn't start on line 1 then jump to line 2.
-      const limit = isTrailingWord ? MAX_LINE_CHARS - 7 : MAX_LINE_CHARS;
+      const isTrailingPartial =
+        isStreaming &&
+        isLastSeg &&
+        wi === words.length - 1 &&
+        !endsWithSpace &&
+        !/[.!?]["»”)]*$/.test(w);
+      // Near the right edge of a line, hold an unfinished partial word until it finishes
+      // so it lands on its final line once (never jumps down, never jumps up).
+      if (
+        isTrailingPartial &&
+        cur.length >= MAX_LINE_CHARS - 8 &&
+        cur.length + 1 + w.length <= MAX_LINE_CHARS
+      ) {
+        break;
+      }
       if (!cur) {
         cur = w.length <= MAX_LINE_CHARS ? w : w.slice(0, MAX_LINE_CHARS);
-      } else if (cur.length + 1 + w.length <= limit) {
+      } else if (cur.length + 1 + w.length <= MAX_LINE_CHARS) {
         cur += " " + w;
       } else {
         lines.push(cur);
@@ -322,9 +335,9 @@ async function initGlasses(): Promise<void> {
       new TextContainerProperty({
         containerID: tagId,
         containerName: `tag${i}`,
-        xPosition: 8,
+        xPosition: 6,
         yPosition: y,
-        width: 54,
+        width: 52,
         height: 82,
         content: "",
         isEventCapture: 0,
@@ -332,9 +345,9 @@ async function initGlasses(): Promise<void> {
       new TextContainerProperty({
         containerID: txtId,
         containerName: `txt${i}`,
-        xPosition: 66,
+        xPosition: 62,
         yPosition: y,
-        width: 502,
+        width: 508,
         height: 82,
         content: initialTxt,
         isEventCapture: i === 0 ? 1 : 0,
