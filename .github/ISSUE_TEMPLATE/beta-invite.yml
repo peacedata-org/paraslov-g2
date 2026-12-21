@@ -1,0 +1,16 @@
+name: Приглашение в закрытую Beta
+description: Запросить приглашение в «Пара слов» для Even G2.
+title: "Приглашение в закрытую Beta «Пара слов»"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Для приглашения нужна **только почта аккаунта Even Realities**. Отправьте её на [kasnis12@gmail.com](mailto:kasnis12@gmail.com) или в Telegram [@penguinalex](https://t.me/penguinalex).
+
+        Заявка необязательна и публична. Не пишите почту в заголовке или комментариях.
+  - type: checkboxes
+    attributes:
+      label: Закрытая Beta
+      options:
+        - label: Хочу получить приглашение в «Пара слов» для Even G2.
+          required: true

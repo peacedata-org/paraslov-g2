@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="368" viewBox="0 0 960 368" role="img" aria-labelledby="title desc" xml:lang="ru">
+  <title id="title">Пара слов · Субтитры на Even G2</title>
+  <desc id="desc">Звуковая волна в левой линзе очков превращается в строки текста в правой. Рядом — восемь строк вымышленного разговора. Толстая черта отмечает последнюю реплику.</desc>
+  <rect width="960" height="368" rx="24" fill="#000"/>
+
+  <g fill="none" stroke="#69f994" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke-width="4">
+      <path d="M52 157 Q56 138 114 138 Q157 138 186 150 Q202 156 218 150 Q247 138 290 138 Q348 138 352 157"/>
+      <path d="M54 154 Q57 218 90 225 Q113 231 138 225 Q168 218 180 173 Q183 161 187 151 M217 151 Q221 161 224 173 Q236 218 266 225 Q291 231 314 225 Q347 218 350 154"/>
+      <path d="M181 170 Q202 157 223 170"/>
+    </g>
+    <path d="M49 156h9m288 0h9" stroke-width="8"/>
+    <g stroke-width="5">
+      <path d="M83 183h3m8-6v12m9-18v24m9-13v2m9-20v38m9-27v16m9-12v8m8-4h3"/>
+      <path d="M256 172h64m-64 11h64m-64 11h40"/>
+    </g>
+  </g>
+
+  <g font-family="Arial, sans-serif" fill="#6aff97">
+    <g font-size="24" text-anchor="middle" fill="#53ce79">
+      <text x="435" y="53">№1</text>
+      <text x="435" y="93">Я</text>
+      <text x="435" y="133">№1</text>
+      <text x="435" y="173">Я</text>
+      <text x="435" y="213">№1</text>
+      <text x="435" y="253">Я</text>
+      <text x="435" y="293">№1</text>
+      <text x="435" y="333">Я</text>
+    </g>
+    <path d="M468 39l6 6-6 6m8-12 6 6-6 6 M468 119l6 6-6 6m8-12 6 6-6 6 M468 199l6 6-6 6m8-12 6 6-6 6 M468 279l6 6-6 6m8-12 6 6-6 6" fill="none" stroke="#53ce79" stroke-width="2.5"/>
+    <path d="M499 33v24m0 16v24m0 16v24m0 16v24m0 16v24m0 16v24m0 16v24" stroke="#32864f" stroke-width="2"/>
+    <path d="M499 313v24" stroke="#6aff97" stroke-width="6"/>
+    <g font-size="30">
+      <text x="519" y="55">Знаешь, что я нашёл?</text>
+      <text x="519" y="95">Что?</text>
+      <text x="519" y="135">Наш первый снимок.</text>
+      <text x="519" y="175">Тот, где мы на море?</text>
+      <text x="519" y="215">Да. Помнишь тот день?</text>
+      <text x="519" y="255">Ещё бы! Пошёл дождь.</text>
+      <text x="519" y="295">А у нас один зонт.</text>
+      <text x="519" y="335">И тот в машине!</text>
+    </g>
+  </g>
+</svg>
