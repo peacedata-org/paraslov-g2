@@ -5,21 +5,12 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Заявка публичная.** Не указывайте email, Telegram, серийные номера или другие личные данные в заголовке, полях формы и комментариях.
+        Для приглашения нужна **только почта аккаунта Even Realities**. Отправьте её на [kasnis12@gmail.com](mailto:kasnis12@gmail.com) или в Telegram [@penguinalex](https://t.me/penguinalex).
 
-        После создания заявки отправьте её номер и email аккаунта Even Realities [по почте](mailto:kasnis12@gmail.com) или [в личном сообщении в Telegram](https://t.me/penguinalex).
-  - type: input
-    id: phone-model
+        Заявка необязательна и публична. Не пишите почту в заголовке или комментариях.
+  - type: checkboxes
     attributes:
-      label: Модель телефона
-      placeholder: Например, Google Pixel 8
-  - type: input
-    id: android-version
-    attributes:
-      label: Версия Android
-      placeholder: Например, Android 15
-  - type: input
-    id: glasses-model
-    attributes:
-      label: Модель очков
-      placeholder: Например, Even G2
+      label: Закрытая Beta
+      options:
+        - label: Хочу получить приглашение в «Пара слов» для Even G2.
+          required: true
