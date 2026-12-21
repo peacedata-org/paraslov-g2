@@ -1,0 +1,25 @@
+name: Приглашение в закрытую Beta
+description: Запросить приглашение в «Пара слов» для Even G2.
+title: "Приглашение в закрытую Beta «Пара слов»"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Заявка публичная.** Не указывайте email, Telegram, серийные номера или другие личные данные в заголовке, полях формы и комментариях.
+
+        После создания заявки отправьте её номер и email аккаунта Even Realities [по почте](mailto:kasnis12@gmail.com) или [в личном сообщении в Telegram](https://t.me/penguinalex).
+  - type: input
+    id: phone-model
+    attributes:
+      label: Модель телефона
+      placeholder: Например, Google Pixel 8
+  - type: input
+    id: android-version
+    attributes:
+      label: Версия Android
+      placeholder: Например, Android 15
+  - type: input
+    id: glasses-model
+    attributes:
+      label: Модель очков
+      placeholder: Например, Even G2
