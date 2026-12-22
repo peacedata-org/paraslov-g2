@@ -10,7 +10,7 @@ import {
 } from "@evenrealities/even_hub_sdk";
 import { decodeEnvelope, nativeMeasure, NATIVE_COLS, type Caption } from "./captions";
 import { brightnessAt, defaults, type Brightness, type Preferences } from "./preferences";
-import { LiveConversation, ownSpeech, SLOT_COUNT } from "./liveConversation";
+import { canonical, LiveConversation, ownSpeech, SLOT_COUNT } from "./liveConversation";
 import { MotionTracker } from "./motion";
 
 export const PARASLOY_URL = "ws://127.0.0.1:17834/";
@@ -20,6 +20,9 @@ const MIC_RETRY = [1000, 3000];
 const MIC_ATTEMPTS = MIC_RETRY.length + 1;
 // Frames arrive every 50 ms: this long without one means the open did not work.
 const MIC_PROOF = 3000;
+// Far more than one snapshot holds.
+const HEARD_LIMIT = 200;
+const speechKey = (row: Caption) => `${row.turnId ?? ""}\t${canonical(row.text)}`;
 
 // Blank lines and a small indent centre status copy inside the existing native frame.
 // This helper is never applied to the conversation slots.
@@ -128,6 +131,30 @@ export function openParasloy(
   let queued: Caption[] | undefined;
   let snapshot: Caption[] = [];
   let cleared = false;
+  // Speech received so far, and what of it preceded the current glasses break.
+  // Both outlive clearScreen(): Android replays old turns after a reconnect.
+  const heard = new Set<string>();
+  let beforeBreak = new Set<string>();
+  function remember(rows: Caption[]) {
+    for (const row of rows) {
+      const key = speechKey(row);
+      heard.delete(key);
+      heard.add(key);
+    }
+    for (const oldest of heard) {
+      if (heard.size <= HEARD_LIMIT) break;
+      heard.delete(oldest);
+    }
+  }
+  // The phone's microphone may still bring speech that the glasses never did.
+  const hasNewSpeech = () =>
+    snapshot.some(
+      (row) =>
+        !row.muted &&
+        (settings.self || !ownSpeech(row)) &&
+        canonical(row.text) &&
+        !beforeBreak.has(speechKey(row)),
+    );
   function clearScreen() {
     snapshot = [];
     cleared = false;
@@ -164,6 +191,8 @@ export function openParasloy(
   let paint = 0;
   let lastShown = "",
     lastDisplay = -Infinity;
+  // The display holds captions, and resends them when the glasses return.
+  let captionsShown = false;
   let displayTimer: ReturnType<typeof setTimeout> | undefined;
   const motion = new MotionTracker();
   let openingSettled = false;
@@ -224,6 +253,9 @@ export function openParasloy(
   // A clear is urgent: it must overtake the throttle and a slow repaint.
   function render(urgent = false) {
     if (stopped) return;
+    const silent = () => settings.clear > 0 && Date.now() - changedAt >= settings.clear * 1000;
+    // Cleared captions must leave the display before it can resend them.
+    if (captionsShown && (screen ? silent() : !queued)) urgent = true;
     if (urgent) {
       clearTimeout(displayTimer);
       displayTimer = undefined;
@@ -245,17 +277,16 @@ export function openParasloy(
     }
     const now = Date.now();
     const silence = now - changedAt;
-    if (screen && settings.clear && silence >= settings.clear * 1000) {
+    if (screen && silent()) {
       conversation.clear();
       screen = "";
       cleared = true;
     }
-    const color =
-      screen && !microphoneFailed ? brightnessAt(settings, silence) : settings.brightness;
+    // Old captions must not hide that the glasses microphone is gone.
+    const warn = microphoneFailed && !(screen && hasNewSpeech());
+    const color = screen && !warn ? brightnessAt(settings, silence) : settings.brightness;
     let pending: string;
-    // Old captions must not hide that no new speech can arrive.
-    if (microphoneFailed)
-      pending = standby("(T_T)", "Микрофон не вернулся", "Перезапустите плагин");
+    if (warn) pending = standby("(T_T)", "Микрофон не вернулся", "Перезапустите плагин");
     else if (screen) pending = screen;
     else if (connection === "retry")
       pending = standby("(T_T)", "Нет соединения", "Откройте «Пара слов» на телефоне");
@@ -275,6 +306,7 @@ export function openParasloy(
     lastColor = color;
     lastShown = pending;
     lastDisplay = now;
+    captionsShown = pending === screen;
     const sent = show(pending, color);
     const current = ++paint;
     painting = Boolean(sent);
@@ -345,6 +377,7 @@ export function openParasloy(
         lastWords = words;
         changedAt = lastSnapshot;
       }
+      remember(rows);
       if (rows.some((row) => !row.muted && row.text.trim())) {
         if (!cleared || words) snapshot = queued = rows;
       } else clearScreen();
@@ -425,6 +458,8 @@ export function openParasloy(
         connectType === DeviceConnectType.Disconnected ||
         connectType === DeviceConnectType.ConnectionFailed
       ) {
+        // A link that flaps before new PCM keeps the earlier boundary.
+        if (!glassesLost && !unproven) beforeBreak = new Set(heard);
         glassesLost = true;
         gap = true;
         link++;

@@ -966,3 +966,91 @@ test("a new loss or a stop cancels the wait for PCM and the queued reopen", asyn
   await vi.advanceTimersByTimeAsync(60_000);
   expect(audioControl.mock.calls.map(([on]) => on)).toEqual([true, true, true, false, false]);
 });
+
+// Android takes over with the phone's microphone while the glasses send no PCM.
+test.each(["before", "after"])(
+  "new speech from the phone microphone is shown when it arrives %s the retries end",
+  async (when) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const audioControl = vi.fn(async () => true);
+    const show = vi.fn();
+    const status = vi.fn();
+    const client = openParasloy({ audioControl }, show, status);
+    const screen = () => show.mock.lastCall![0] as string;
+    let ws = FakeSocket.sockets[0];
+    ws.open();
+    const old = said("t1", "Старая фраза", false);
+    client.handle({ audioEvent: frame() });
+    publish(ws, old);
+    await vi.advanceTimersByTimeAsync(300);
+    relink(client);
+    // Android repeats its latest snapshot every three seconds.
+    for (let n = 0; n < 4; n++) {
+      publish(ws, old, ...(when === "before" ? [said("t2", "С телефона")] : []));
+      await vi.advanceTimersByTimeAsync(3000);
+    }
+    if (when === "after") {
+      expect(screen()).toContain("Микрофон не вернулся");
+      publish(ws, old, said("t2", "С телефона"));
+      await vi.advanceTimersByTimeAsync(300);
+    }
+    expect(screen()).toContain("С телефона");
+    expect(screen()).not.toContain("Микрофон не вернулся");
+    // The phone still says so: captions are not glasses PCM.
+    expect(status.mock.lastCall![0]).toMatchObject({ microphoneFailed: true });
+    expect(audioControl).toHaveBeenCalledTimes(4);
+
+    // A new Android link replays history: nothing in it is new speech.
+    client.clear();
+    ws.close();
+    await vi.advanceTimersByTimeAsync(500);
+    ws = FakeSocket.sockets[1];
+    ws.open();
+    publish(ws);
+    publish(ws, old, said("t2", "С телефона"));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(screen()).toContain("Микрофон не вернулся");
+    await client.stop();
+  },
+);
+
+test("an ACK or a repeat of old speech does not replace the microphone notice", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const show = vi.fn();
+  const status = vi.fn();
+  const client = openParasloy({ audioControl: async () => true }, show, status);
+  const screen = () => show.mock.lastCall![0] as string;
+  let ws = FakeSocket.sockets[0];
+  ws.open();
+  publish(ws, said("t1", "Раз"), said("t2", "Встретимся в пять", false));
+  await vi.advanceTimersByTimeAsync(300);
+  relink(client);
+  await vi.advanceTimersByTimeAsync(5000);
+  // The link flaps: speech from before the first break is still old.
+  relink(client);
+  await vi.advanceTimersByTimeAsync(10_000);
+  const replay = [said("t1", "Раз."), said("t2", "Встретимся в 5.")];
+  const acked = () =>
+    ws.onmessage?.({ data: JSON.stringify({ version: 1, diagId: 7, captions: replay }) });
+  acked();
+  await vi.advanceTimersByTimeAsync(300);
+  ws.close();
+  await vi.advanceTimersByTimeAsync(500);
+  ws = FakeSocket.sockets[1];
+  ws.open();
+  acked();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(screen()).toContain("Микрофон не вернулся");
+  expect(status.mock.lastCall![0]).toMatchObject({ microphoneFailed: true });
+  // The same turn growing is speech the phone heard.
+  publish(ws, said("t1", "Раз."), said("t2", "Встретимся в 5 у входа"));
+  await vi.advanceTimersByTimeAsync(300);
+  expect(screen()).toContain("у входа");
+  // Hidden own speech is not a caption to show.
+  client.configure({ ...defaults, self: false });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(screen()).toContain("Микрофон не вернулся");
+  await client.stop();
+});

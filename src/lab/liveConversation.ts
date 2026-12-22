@@ -73,7 +73,7 @@ const NUMBER_WORD = new RegExp(
 // The words without the recognizer's styling: case, ё, hyphens inside a word,
 // sentence punctuation and digits up to ten. Anything that may change the meaning
 // stays: word boundaries and order, signs, %, separators inside a number.
-const canonical = (text: string) =>
+export const canonical = (text: string) =>
   text
     .toLocaleLowerCase("ru")
     .replaceAll("ё", "е")
