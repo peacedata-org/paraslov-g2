@@ -400,6 +400,57 @@ test("a diagnostic report may fill the buffer up to the limit, counted only once
   await client.stop();
 });
 
+test.each([16180, 16200])(
+  "a head report that does not fit waits and keeps audio (buffered %i bytes)",
+  async (buffered) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const client = openParasloy({ audioControl: async () => true }, vi.fn());
+    const ws = FakeSocket.sockets[0];
+    const record = ws.send.bind(ws);
+    ws.send = (data) => {
+      record(data);
+      ws.bufferedAmount +=
+        typeof data === "string" ? new TextEncoder().encode(data).byteLength : data.byteLength;
+    };
+    ws.open();
+    client.handle({ audioEvent: frame() });
+    ws.sent = [];
+    ws.bufferedAmount = buffered;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ws.sent).toEqual([]);
+    client.handle({ audioEvent: frame() });
+    expect(ws.sent).toHaveLength(1);
+    expect(ws.sent[0]).toBeInstanceOf(ArrayBuffer);
+    expect(ws.bufferedAmount).toBe(buffered + 1620);
+    ws.sent = [];
+    ws.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ws.sent.map((data) => JSON.parse(data as string))).toEqual([
+      { type: "head", sample: 1600, motion: "still", roll: 0 },
+    ]);
+    await client.stop();
+  },
+);
+
+test("a head report may fill the buffer up to the limit", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const client = openParasloy({ audioControl: async () => true }, vi.fn());
+  const ws = FakeSocket.sockets[0];
+  ws.open();
+  const report = { type: "head", sample: 0, motion: "still", roll: 0 };
+  const bytes = new TextEncoder().encode(JSON.stringify(report)).byteLength;
+  ws.sent = [];
+  ws.bufferedAmount = 16200 - bytes + 1;
+  await vi.advanceTimersByTimeAsync(200);
+  expect(ws.sent).toEqual([]);
+  ws.bufferedAmount = 16200 - bytes;
+  await vi.advanceTimersByTimeAsync(200);
+  expect(ws.sent.map((data) => JSON.parse(data as string))).toEqual([report]);
+  await client.stop();
+});
+
 test("watchdog reconnects with capped exponential backoff and cancels on stop", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", FakeSocket);

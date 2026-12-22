@@ -88,12 +88,21 @@ export function openParasloy(
   let sentFrames = 0;
   let ack: number | undefined;
   let nextReport = 0;
+  // Optional messages must not push the buffer past the limit at which audio frames are dropped.
+  function sendIfFits(value: object) {
+    if (socket?.readyState !== WebSocket.OPEN) return false;
+    const message = JSON.stringify(value);
+    const bytes = new TextEncoder().encode(message).byteLength;
+    if (socket.bufferedAmount + bytes > MAX_BUFFER) return false;
+    socket.send(message);
+    return true;
+  }
   function report() {
     if (!diagnostics || ack === undefined || socket?.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
     if (now < nextReport) return;
     try {
-      const message = JSON.stringify({
+      const sent = sendIfFits({
         type: "diag",
         ack,
         frames: sentFrames,
@@ -101,11 +110,7 @@ export function openParasloy(
         displayErrors: diagnostics.displayErrors,
         visible: document.visibilityState !== "hidden",
       });
-      // Telemetry must not push the buffer past the limit at which audio frames are dropped.
-      const bytes = new TextEncoder().encode(message).byteLength;
-      if (socket.bufferedAmount + bytes > MAX_BUFFER) return;
-      socket.send(message);
-      nextReport = now + 10_000;
+      if (sent) nextReport = now + 10_000;
     } catch {
       // Optional telemetry must not interrupt rendering or drive reconnects.
     }
@@ -357,13 +362,12 @@ export function openParasloy(
       return;
     }
     const reading = motion.reading(performance.now());
-    if (socket.bufferedAmount <= MAX_BUFFER)
-      send({
-        type: "head",
-        sample,
-        motion: reading.state ?? "still",
-        roll: Number.isFinite(reading.roll) ? Math.round(reading.roll) : 0,
-      });
+    sendIfFits({
+      type: "head",
+      sample,
+      motion: reading.state ?? "still",
+      roll: Number.isFinite(reading.roll) ? Math.round(reading.roll) : 0,
+    });
     report();
   }, 200);
   connect();
