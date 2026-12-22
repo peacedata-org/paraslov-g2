@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import {
   DeviceConnectType,
   DeviceInfo,
@@ -97,6 +97,9 @@ async function launch(getDeviceInfo: () => Promise<DeviceInfo | null> = async ()
       device(new DeviceStatus({ sn, connectType: DeviceConnectType.Connected }));
       await vi.advanceTimersByTimeAsync(0);
     },
+    tapNow() {
+      event({ sysEvent: { eventType: OsEventTypeList.CLICK_EVENT } } as EvenHubEvent);
+    },
     async system(eventType?: OsEventTypeList) {
       event({ sysEvent: { eventType } } as EvenHubEvent);
       await vi.advanceTimersByTimeAsync(400);
@@ -157,4 +160,83 @@ test.each<[string, (app: Awaited<ReturnType<typeof launch>>) => unknown]>([
   expect(app.bridge.offStatus).toHaveBeenCalledOnce();
   expect(app.bridge.offEvents).toHaveBeenCalledOnce();
   expect(app.opens()).toBe(2);
+});
+
+type App = Awaited<ReturnType<typeof launch>>;
+const tap = (app: App) => app.system(OsEventTypeList.CLICK_EVENT);
+// Everything that could still ask for the microphone after the conversation ended.
+async function tryToResume(app: App) {
+  await tap(app);
+  await tap(app);
+  node("resume").onclick!();
+  await app.relink();
+  await vi.advanceTimersByTimeAsync(10_000);
+}
+
+const failures: [string, () => Promise<boolean>][] = [
+  ["refused", async () => false],
+  ["rejected", () => Promise.reject(new Error("close failed"))],
+];
+describe.each(failures)("a %s page close", (_, fail) => {
+  test.each(["active", "paused"])(
+    "never restarts a conversation ended while %s, and can be retried",
+    async (state) => {
+      const app = await launch();
+      if (state === "paused") await tap(app);
+      app.bridge.shutDownPageContainer.mockImplementationOnce(fail);
+      node("stop").onclick!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(node("stop").textContent).toBe("Закрыть плагин");
+      await tryToResume(app);
+      expect(app.opens()).toBe(1);
+      expect(node("title").textContent).toBe("Разговор завершён");
+      node("stop").onclick!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(app.bridge.shutDownPageContainer).toHaveBeenCalledTimes(2);
+      expect(app.bridge.offEvents).toHaveBeenCalledOnce();
+    },
+  );
+});
+
+test("an unconfirmed microphone close allows only repeating the stop", async () => {
+  const app = await launch();
+  app.bridge.audioControl.mockImplementation(async (on) => on);
+  app.bridge.shutDownPageContainer.mockImplementationOnce(async () => false);
+  await app.system(OsEventTypeList.DOUBLE_CLICK_EVENT);
+  expect(node("stop").textContent).toBe("Повторить остановку");
+  await tryToResume(app);
+  expect(app.opens()).toBe(1);
+  expect(node("title").textContent).toBe("Проверьте микрофон");
+  const closes = () => app.bridge.audioControl.mock.calls.filter(([on]) => !on).length;
+  const before = closes();
+  await app.system(OsEventTypeList.DOUBLE_CLICK_EVENT);
+  expect(closes()).toBeGreaterThan(before);
+  expect(app.bridge.shutDownPageContainer).toHaveBeenCalledTimes(2);
+});
+
+test("a hanging page close ignores taps, resume and returning glasses", async () => {
+  const app = await launch();
+  await tap(app);
+  app.bridge.shutDownPageContainer.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+  node("stop").onclick!();
+  await tryToResume(app);
+  expect(app.opens()).toBe(1);
+});
+
+test("callbacks that land after the stop button do not bring the conversation back", async () => {
+  const app = await launch();
+  let closeMicrophone!: (ok: boolean) => void;
+  app.bridge.audioControl.mockImplementationOnce(
+    () => new Promise<boolean>((resolve) => (closeMicrophone = resolve)),
+  );
+  app.bridge.shutDownPageContainer.mockImplementationOnce(async () => false);
+  // The pause is still waiting for the microphone, and one more tap for its timer.
+  await tap(app);
+  app.tapNow();
+  node("stop").onclick!();
+  closeMicrophone(true);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(node("title").textContent).toBe("Разговор завершён");
+  await tryToResume(app);
+  expect(app.opens()).toBe(1);
 });

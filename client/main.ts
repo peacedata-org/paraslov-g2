@@ -61,7 +61,10 @@ async function run(bridge: EvenAppBridge) {
     diagnostics.displayErrors = Math.min(0x7fffffff, diagnostics.displayErrors + 1);
     label("hint", "Не удалось обновить текст. Проверьте соединение с очками.");
   });
+  // `ending` covers one attempt to close; `ended` stays, so a failed close
+  // can be repeated but the conversation and its microphone never come back.
   let ending = false;
+  let ended = false;
   let paused = false;
   let stopping: Promise<boolean> | undefined;
   let click: ReturnType<typeof setTimeout> | undefined;
@@ -77,7 +80,7 @@ async function run(bridge: EvenAppBridge) {
       bridge,
       show,
       (value) => {
-        if (!ending && !paused) status(value);
+        if (!ended && !paused) status(value);
       },
       settings.current(),
       diagnostics,
@@ -96,7 +99,7 @@ async function run(bridge: EvenAppBridge) {
       glassesLost = false;
       if (!ending) display.refresh();
     }
-    if (!ending && !paused) session.device(type);
+    if (!ended && !paused) session.device(type);
   });
   void bridge
     .getDeviceInfo()
@@ -119,12 +122,12 @@ async function run(bridge: EvenAppBridge) {
   }
   configure = (value) => {
     clearTimeout(click);
-    if (ending) return;
+    if (ended) return;
     if (paused) pauseScreen();
     else session.configure(value);
   };
   function restart() {
-    if (ending || !paused || resume.disabled) return;
+    if (ended || !paused || resume.disabled) return;
     paused = false;
     stopping = undefined;
     resume.hidden = true;
@@ -133,13 +136,13 @@ async function run(bridge: EvenAppBridge) {
     if (glassesLost) session.device(DeviceConnectType.Disconnected);
   }
   async function pause() {
-    if (ending || paused) return;
+    if (ended || paused) return;
     paused = true;
     resume.disabled = true;
     label("title", "Ставлю на паузу…");
     pauseScreen();
     const off = await halt();
-    if (ending) return;
+    if (ended) return;
     if (!off) stopping = undefined;
     label("title", "На паузе");
     label(
@@ -156,7 +159,7 @@ async function run(bridge: EvenAppBridge) {
   }
   async function end(closePage: boolean) {
     if (ending) return;
-    ending = true;
+    ending = ended = true;
     clearTimeout(click);
     settings.close();
     stop.disabled = true;
@@ -201,12 +204,12 @@ async function run(bridge: EvenAppBridge) {
     if (type === Event.DOUBLE_CLICK_EVENT) void end(true);
     else if (type === Event.SYSTEM_EXIT_EVENT || type === Event.ABNORMAL_EXIT_EVENT)
       void end(false);
-    else if (!ending) {
+    else if (!ended) {
       if (!paused) session.handle(event);
       if (type === Event.CLICK_EVENT && settings.current().tap !== "none") {
         clearTimeout(click);
         click = setTimeout(() => {
-          if (ending) return;
+          if (ended) return;
           if (settings.current().tap === "pause") {
             if (paused) restart();
             else void pause();
