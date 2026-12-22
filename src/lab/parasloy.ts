@@ -91,10 +91,9 @@ export function openParasloy(
   function report() {
     if (!diagnostics || ack === undefined || socket?.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
-    if (now < nextReport || socket.bufferedAmount > MAX_BUFFER) return;
-    nextReport = now + 10_000;
+    if (now < nextReport) return;
     try {
-      send({
+      const message = JSON.stringify({
         type: "diag",
         ack,
         frames: sentFrames,
@@ -102,6 +101,11 @@ export function openParasloy(
         displayErrors: diagnostics.displayErrors,
         visible: document.visibilityState !== "hidden",
       });
+      // Telemetry must not push the buffer past the limit at which audio frames are dropped.
+      const bytes = new TextEncoder().encode(message).byteLength;
+      if (socket.bufferedAmount + bytes > MAX_BUFFER) return;
+      socket.send(message);
+      nextReport = now + 10_000;
     } catch {
       // Optional telemetry must not interrupt rendering or drive reconnects.
     }
