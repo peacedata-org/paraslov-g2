@@ -396,6 +396,12 @@ describe.each(Object.entries(afterClear))("after a clear, %s", (_, replay) => {
     ["Нужно 1 5", "Нужно 15"],
     ["Нужно 1-5", "Нужно 15"],
     ["Скидка 5%", "Скидка 5"],
+    ["На улице -  5", "На улице 5"],
+    ["На улице - пять", "На улице 5"],
+    ["На улице -  пять", "На улице 5"],
+    ["На улице −5", "На улице 5"],
+    ["На улице −  5", "На улице 5"],
+    ["На улице − пять", "На улице 5"],
   ])("shows new speech: %s → %s", (before, after) => {
     const { live, screen } = replay(before, after);
     expect(speech(screen)[0]).toBe(after);
@@ -409,9 +415,65 @@ describe.each(Object.entries(afterClear))("after a clear, %s", (_, replay) => {
     ["Москва — столица", "Москва, столица"],
     ["Нужно 1,5", "Нужно: 1,5."],
     ["Встретимся в пять", "Встретимся в 5."],
+    ["Москва столица", "Москва—столица!"],
+    ["Кто-то", "Кто–то!"],
+    ["Нужно 5", "Нужно:5."],
+    ["Москва - «Спартак»", "Москва, Спартак"],
   ])("hides a repeat: %s → %s", (before, after) => {
     const { live, screen } = replay(before, after);
     expect(screen).toBe("");
     expect(live.render(compact)).toBe("");
   });
+});
+
+// Legacy rows carry no ID: only their order tells a repeat from the next reply.
+const shown = (live: LiveConversation, screen: string) => {
+  const other = speech(live.render(compact)).filter(Boolean);
+  expect(other).toEqual(speech(screen).filter(Boolean));
+  return other;
+};
+const clearedLegacy = (rows: ReturnType<typeof caption>[], reconnect: boolean) => {
+  const live = new LiveConversation();
+  live.update(rows);
+  live.clear();
+  if (reconnect) live.reset();
+  return live;
+};
+
+describe.each([false, true])("legacy rows after a clear (reconnect: %s)", (reconnect) => {
+  test.each(["Да", "Да!"])("an extended cleared partial and a next «%s» are both shown", (next) => {
+    const live = clearedLegacy([caption("Да", false)], reconnect);
+    const rows = [caption("Да, конечно"), caption(next)];
+    for (let i = 0; i < 2; i++)
+      expect(shown(live, live.update(rows))).toEqual(["Да, конечно", next]);
+  });
+
+  test("restyled repeats pair up in order and only a further one is new", () => {
+    const live = clearedLegacy([caption("Да"), caption("Да!")], reconnect);
+    const repeat = [caption("Да!"), caption("Да!")];
+    expect(live.update(repeat)).toBe("");
+    expect(live.update(repeat)).toBe("");
+    for (let i = 0; i < 2; i++)
+      expect(shown(live, live.update([...repeat, caption("Да!")]))).toEqual(["Да!"]);
+  });
+
+  test("cleared repeats survive a second reconnect", () => {
+    const live = clearedLegacy([caption("Да"), caption("Нет")], reconnect);
+    live.reset();
+    expect(live.update([caption("Да."), caption("Нет!")])).toBe("");
+    live.reset();
+    live.reset();
+    expect(live.update([caption("Да"), caption("Нет")])).toBe("");
+  });
+});
+
+test.each([
+  ["turn IDs", turn(1, "Закажи", false), turn(1, "Закажи такси"), turn(2, "Да")],
+  ["legacy rows", caption("Закажи", false), caption("Закажи такси"), caption("Да")],
+])("%s: an overlapped partial finishes after a later final", (_, partial, final, later) => {
+  const live = new LiveConversation();
+  live.update([partial, later]);
+  live.clear();
+  for (let i = 0; i < 2; i++)
+    expect(shown(live, live.update([final, later]))).toEqual(["Закажи такси"]);
 });

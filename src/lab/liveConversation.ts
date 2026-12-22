@@ -66,6 +66,10 @@ type Turn = { row: Caption; id: number; cleared?: string };
 
 const CLEARED_LIMIT = 100;
 const NUMBERS = "ноль один два три четыре пять шесть семь восемь девять десять".split(" ");
+const NUMBER_WORD = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:${NUMBERS.join("|")})(?![\\p{L}\\p{N}])`,
+  "gu",
+);
 // The words without the recognizer's styling: case, ё, hyphens inside a word,
 // sentence punctuation and digits up to ten. Anything that may change the meaning
 // stays: word boundaries and order, signs, %, separators inside a number.
@@ -73,13 +77,14 @@ const canonical = (text: string) =>
   text
     .toLocaleLowerCase("ru")
     .replaceAll("ё", "е")
-    .replace(/(?<=\p{L})[-‐‑](?=\p{L})/gu, "")
-    .replace(/[!?;…"'’«»“”„()[\]{}]|[.,:](?!\p{N})|(?<=^|\s)[-–—](?=\s+\P{N}|\s*$)/gu, " ")
+    .replace(/(?<=\p{L})[-‐‑–](?=\p{L})/gu, "")
+    .replace(NUMBER_WORD, (word) => String(NUMBERS.indexOf(word)))
+    .replace(/[!?;…"'’«»“”„()[\]{}]|[.,:](?!\p{N})|(?<=\p{L})(?:[.,:]|—(?=\p{L}))/gu, " ")
+    // A spaced dash before a word is punctuation; before anything else it may be a minus.
+    .replace(/(?<=^|\s)[-–—](?=\s+\p{L}|\s*$)/gu, " ")
     .split(/\s+/u)
     .filter(Boolean)
-    .map((word) => (NUMBERS.includes(word) ? String(NUMBERS.indexOf(word)) : word))
     .join(" ");
-const clearedKey = (row: Caption) => row.turnId ?? "text:" + canonical(row.text);
 
 // Only a full repeat is provably cleared speech. A reused or replaced ID can carry
 // new speech, so any other difference is shown, even a recognizer's correction.
@@ -102,7 +107,7 @@ export class LiveConversation {
   private previous: Turn[] = [];
   private sequence = 0;
   private speakerNumbers = new Map<string, number>();
-  // Survives reset(): after a reconnect Android replays the same turns.
+  // Cleared turn IDs. Survives reset(): after a reconnect Android replays them.
   private dismissed = new Map<string, string>();
 
   clear() {
@@ -110,7 +115,7 @@ export class LiveConversation {
     // bring the cleared conversation back; a new turn starts at slot one.
     for (const turn of this.previous) {
       turn.cleared = turn.row.text;
-      this.dismiss(clearedKey(turn.row), turn.row.text);
+      if (turn.row.turnId) this.dismiss(turn.row.turnId, turn.row.text);
     }
     this.rings = blankRings();
   }
@@ -126,8 +131,8 @@ export class LiveConversation {
 
   reset() {
     this.rings = blankRings();
-    this.previous = [];
-    this.sequence = 0;
+    // Without IDs only cleared turns, in their order, can recognize a replay.
+    this.previous = this.previous.filter((turn) => turn.cleared !== undefined && !turn.row.turnId);
     this.speakerNumbers.clear();
   }
 
@@ -148,13 +153,23 @@ export class LiveConversation {
     const retained = current.map((row, position) => {
       const legacy = (same: (old: Turn) => boolean) =>
         previous.findIndex((old, i) => i >= from && !old.row.turnId && same(old));
+      const words = canonical(row.text);
+      // Cleared legacy speech is still the same turn after new punctuation, so
+      // its repeats pair up in order rather than by the exact text.
       let index = row.turnId
         ? previous.findIndex((old) => old.row.turnId === row.turnId)
-        : legacy((old) => old.row.text === row.text);
-      // Cleared legacy speech is still the same turn after new punctuation.
+        : legacy(
+            (old) =>
+              old.row.text === row.text ||
+              (old.cleared !== undefined && canonical(old.row.text) === words),
+          );
+      // A cleared partial may have grown; its old words further on are a new reply.
       if (index < 0 && !row.turnId)
         index = legacy(
-          (old) => old.cleared !== undefined && clearedKey(old.row) === clearedKey(row),
+          (old) =>
+            old.cleared !== undefined &&
+            !old.row.isFinal &&
+            words.startsWith(canonical(old.row.text) + " "),
         );
       if (index < 0) return undefined;
       from = index + 1;
@@ -191,27 +206,21 @@ export class LiveConversation {
     this.previous = current.map((row, i) => {
       const old = retained[i];
       const id = old?.id ?? ++this.sequence;
-      // Without IDs, equal text is only known to be a replay right after reset.
-      const cleared = old
-        ? old.cleared
-        : row.turnId || !previous.length
-          ? this.dismissed.get(clearedKey(row))
-          : undefined;
+      const cleared = old ? old.cleared : row.turnId && this.dismissed.get(row.turnId);
       if (cleared !== undefined) {
         if (stale(row.text, cleared)) {
           // Remember a new ID too: the next reconnect replays that one.
-          this.dismiss(clearedKey(row), canonical(row.text) ? row.text : cleared);
+          if (row.turnId) this.dismiss(row.turnId, canonical(row.text) ? row.text : cleared);
           return { id, row, cleared };
         }
-        if (old && old.row.turnId === row.turnId) this.dismissed.delete(clearedKey(old.row));
-        this.dismissed.delete(clearedKey(row));
+        if (row.turnId) this.dismissed.delete(row.turnId);
       }
       if (old) {
         const changed = old.row.text !== row.text || old.row.isFinal !== row.isFinal;
-        // New words revive the cleared tail, even with its successors already here.
-        const revived = cleared !== undefined && i + 1 >= firstNew;
         for (const ring of rings) {
-          if (revived) ring.update(row, id, true);
+          // New words revive a cleared turn wherever it stands: with overlapping
+          // speech it can finish after a later turn is already final.
+          if (cleared !== undefined) ring.update(row, id, true);
           else if (changed && ring.isTail(id)) {
             if (!old.row.isFinal && i + 1 < current.length && i + 1 >= firstNew) {
               ring.shareTail(id, current.slice(i + 1));
