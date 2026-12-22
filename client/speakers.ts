@@ -1,7 +1,7 @@
 import type { Brightness } from "../src/lab/preferences";
 import { ImageContainerProperty } from "@evenrealities/even_hub_sdk";
 import { SLOT_COUNT, SPEAKER_WIDTH } from "../src/lab/liveConversation";
-import { badge, placement, ROW_HEIGHT } from "../src/lab/placement";
+import { badge, divider, placement, ROW_HEIGHT } from "../src/lab/placement";
 
 // Only the badges are images. The speech lines stay native SDK text.
 // Small tiles fit the 144 px image height limit and update independently.
@@ -33,7 +33,7 @@ export function badgeImage(labels: string[], brightness: Brightness) {
   labels.forEach((label, index) => {
     const y = index * ROW_HEIGHT + 16;
     if (!label) return;
-    const { face, side, active } = badge(label);
+    const { face, side } = badge(label);
     // Face and direction share a column. The separator marks the active row.
     if (face || side) {
       ctx.font = face === "Я" ? "bold 19px sans-serif" : "17px monospace";
@@ -41,7 +41,9 @@ export function badgeImage(labels: string[], brightness: Brightness) {
       ctx.font = "bold 16px monospace";
       ctx.fillText(side, 71, y);
     }
-    if (face || side || active) ctx.fillRect(85, y - 9, active ? 3 : 1, 19);
+    // The display has already removed the marker from the label when it is off.
+    const width = divider(label);
+    if (width) ctx.fillRect(85, y - 9, width, 19);
   });
   const png = canvas.toDataURL("image/png").split(",")[1];
   return Uint8Array.from(atob(png), (c) => c.charCodeAt(0));

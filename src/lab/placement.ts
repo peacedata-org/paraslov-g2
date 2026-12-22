@@ -41,3 +41,10 @@ export function badge(label: string) {
     active: label.startsWith("› "),
   };
 }
+
+/** Width of the line after a badge: 0 is none, 1 is plain, 3 marks the active row. */
+export function divider(label: string, marker = true) {
+  const { face, side, active } = badge(label);
+  if (marker && active) return 3;
+  return face || side ? 1 : 0;
+}
