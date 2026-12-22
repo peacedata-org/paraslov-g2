@@ -131,8 +131,9 @@ export function openParasloy(
   let queued: Caption[] | undefined;
   let snapshot: Caption[] = [];
   let cleared = false;
-  // Speech received so far, and what of it preceded the current glasses break.
-  // Both outlive clearScreen(): Android replays old turns after a reconnect.
+  // Speech received so far, and what of it cannot prove a working backup microphone:
+  // it preceded the glasses break, or a cleared screen since then. Both outlive
+  // clearScreen(): Android replays old turns after a reconnect.
   const heard = new Set<string>();
   let beforeBreak = new Set<string>();
   function remember(rows: Caption[]) {
@@ -147,15 +148,19 @@ export function openParasloy(
     }
   }
   // The phone's microphone may still bring speech that the glasses never did.
+  // Only words with a row on screen count: the layout may have pushed them out.
   const hasNewSpeech = () =>
-    snapshot.some(
-      (row) =>
-        !row.muted &&
-        (settings.self || !ownSpeech(row)) &&
-        canonical(row.text) &&
-        !beforeBreak.has(speechKey(row)),
-    );
+    conversation
+      .onScreen(settings)
+      .some(
+        (row) =>
+          (settings.self || !ownSpeech(row)) &&
+          canonical(row.text) &&
+          !beforeBreak.has(speechKey(row)),
+      );
   function clearScreen() {
+    // Until the glasses microphone is back, whatever returns after this is a repeat.
+    if (glassesLost || unproven) beforeBreak = new Set(heard);
     snapshot = [];
     cleared = false;
     queued = undefined;
@@ -250,7 +255,7 @@ export function openParasloy(
     });
   }
 
-  // A clear is urgent: it must overtake the throttle and a slow repaint.
+  // A clear or hidden words are urgent: they overtake the throttle and a slow repaint.
   function render(urgent = false) {
     if (stopped) return;
     const silent = () => settings.clear > 0 && Date.now() - changedAt >= settings.clear * 1000;
@@ -378,10 +383,12 @@ export function openParasloy(
         changedAt = lastSnapshot;
       }
       remember(rows);
+      // Newly muted or hidden words must leave the display before it can resend them.
+      const revoked = conversation.revokes(rows, settings);
       if (rows.some((row) => !row.muted && row.text.trim())) {
         if (!cleared || words) snapshot = queued = rows;
       } else clearScreen();
-      render();
+      render(revoked);
     };
     ws.onerror = () => ws.close();
     ws.onclose = () => {
@@ -437,11 +444,12 @@ export function openParasloy(
   return {
     configure(next: Preferences) {
       if (stopped) return;
+      const revoked = conversation.revokes(snapshot, next);
       if (!cleared && next.self !== settings.self && snapshot.length) queued = snapshot;
       settings = next;
       screen = conversation.render(settings);
       lastShown = "";
-      render();
+      render(revoked);
     },
     clear() {
       if (stopped) return;

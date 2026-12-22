@@ -1015,6 +1015,165 @@ test.each(["before", "after"])(
   },
 );
 
+// Android's history comes back without a manual clear: nothing in it is new.
+const redraws: [string, (ws: FakeSocket) => Promise<FakeSocket>][] = [
+  [
+    "a new link",
+    async (ws) => {
+      ws.close();
+      await vi.advanceTimersByTimeAsync(500);
+      const next = FakeSocket.sockets.at(-1)!;
+      next.open();
+      return next;
+    },
+  ],
+  [
+    "a stalled stream",
+    async (ws) => {
+      await vi.advanceTimersByTimeAsync(5400);
+      return ws;
+    },
+  ],
+  [
+    "an empty snapshot",
+    async (ws) => {
+      publish(ws);
+      return ws;
+    },
+  ],
+];
+const redrawCases = (["full", "compact"] as const).flatMap((layout) =>
+  redraws.flatMap(([name, redraw]) =>
+    (["before", "after"] as const).map((when) => [layout, name, when, redraw] as const),
+  ),
+);
+
+test.each(redrawCases)(
+  "%s: history replayed after %s keeps the microphone notice (phone speech %s the retries end)",
+  async (layout, _, when, redraw) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const show = vi.fn();
+    const client = openParasloy({ audioControl: async () => true }, show, undefined, {
+      ...defaults,
+      layout,
+    });
+    const screen = () => show.mock.lastCall![0] as string;
+    let ws = FakeSocket.sockets[0];
+    ws.open();
+    const t1 = said("t1", "Раз");
+    const t2 = said("t2", "Два");
+    publish(ws, t1);
+    await vi.advanceTimersByTimeAsync(300);
+    relink(client);
+    if (when === "after") {
+      for (let n = 0; n < 4; n++) {
+        publish(ws, t1);
+        await vi.advanceTimersByTimeAsync(3000);
+      }
+      expect(screen()).toContain("Микрофон не вернулся");
+    }
+    publish(ws, t1, t2);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(screen()).toContain("Два");
+    ws = await redraw(ws);
+    for (let n = 0; n < 4; n++) {
+      publish(ws, t1, t2);
+      await vi.advanceTimersByTimeAsync(3000);
+    }
+    expect(screen()).toContain("Микрофон не вернулся");
+    publish(ws, t1, t2, said("t3", "Три"));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(screen()).toContain("Три");
+    await client.stop();
+  },
+);
+
+test.each(["full", "compact"] as const)(
+  "%s: phone speech first heard after a new link is shown before and after the retries end",
+  async (layout) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const show = vi.fn();
+    const client = openParasloy({ audioControl: async () => true }, show, undefined, {
+      ...defaults,
+      layout,
+    });
+    const screen = () => show.mock.lastCall![0] as string;
+    let ws = FakeSocket.sockets[0];
+    ws.open();
+    publish(ws, said("t1", "Раз"));
+    await vi.advanceTimersByTimeAsync(300);
+    relink(client);
+    ws.close();
+    await vi.advanceTimersByTimeAsync(500);
+    ws = FakeSocket.sockets[1];
+    ws.open();
+    // Spoken while the link was down: the glasses side never received it.
+    const replay = [said("t1", "Раз"), said("t2", "Два")];
+    for (let n = 0; n < 4; n++) {
+      publish(ws, ...replay);
+      await vi.advanceTimersByTimeAsync(3000);
+    }
+    expect(screen()).toContain("Два");
+    publish(ws, ...replay, said("t3", "Три"));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(screen()).toContain("Три");
+    await client.stop();
+  },
+);
+
+test.each([
+  ["full", "compact"],
+  ["compact", "full"],
+] as const)(
+  "%s: only words that have a row on screen replace the microphone notice, also in %s",
+  async (first, second) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const show = vi.fn();
+    const client = openParasloy({ audioControl: async () => true }, show, undefined, {
+      ...defaults,
+      layout: first,
+    });
+    const screen = () => show.mock.lastCall![0] as string;
+    const ws = FakeSocket.sockets[0];
+    ws.open();
+    const later = [said("t2", "Два"), said("t3", "Три"), said("t4", "Четыре")];
+    let rows = [said("t1", "Раз", false), ...later];
+    publish(ws, ...rows);
+    await vi.advanceTimersByTimeAsync(300);
+    relink(client);
+    const repeat = async () => {
+      for (let n = 0; n < 4; n++) {
+        publish(ws, ...rows);
+        await vi.advanceTimersByTimeAsync(3000);
+      }
+    };
+    await repeat();
+    expect(screen()).toContain("Микрофон не вернулся");
+    // The oldest partial grows: three rows have already pushed it out.
+    rows = [said("t1", "Раз и ещё", false), ...later];
+    await repeat();
+    const expectShown = (layout: "full" | "compact") => {
+      if (layout === "full") expect(screen()).toContain("Раз и ещё");
+      else expect(screen()).toContain("Микрофон не вернулся");
+    };
+    expectShown(first);
+    for (const layout of [second, first, second]) {
+      client.configure({ ...defaults, layout });
+      await vi.advanceTimersByTimeAsync(300);
+      expectShown(layout);
+    }
+    client.configure({ ...defaults, layout: "compact" });
+    publish(ws, ...rows, said("t5", "Пять"));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(screen()).toContain("Пять");
+    expect(screen()).not.toContain("Раз");
+    await client.stop();
+  },
+);
+
 test("an ACK or a repeat of old speech does not replace the microphone notice", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", FakeSocket);

@@ -64,6 +64,8 @@ export function ownSpeech(row: Caption) {
 
 type Turn = { row: Caption; id: number; cleared?: string };
 
+const speaker = (row: Caption) => row.speaker?.id || row.speakerName;
+
 const CLEARED_LIMIT = 100;
 const NUMBERS = "ноль один два три четыре пять шесть семь восемь девять десять".split(" ");
 const NUMBER_WORD = new RegExp(
@@ -120,6 +122,27 @@ export class LiveConversation {
       if (turn.row.turnId) this.dismiss(turn.row.turnId, turn.row.text);
     }
     this.rings = blankRings();
+  }
+
+  /** Whether these rows or settings hide a turn that is on screen. */
+  revokes(rows: Caption[], settings: Preferences): boolean {
+    const hidden = (row: Caption) => row.muted || (!settings.self && ownSpeech(row));
+    const shown = rows.filter((row) => !hidden(row));
+    return this.previous.some(({ row, cleared }) => {
+      if (cleared !== undefined) return false;
+      if (!settings.self && ownSpeech(row)) return true;
+      const same = (other: Caption) =>
+        row.turnId
+          ? other.turnId === row.turnId
+          : !other.turnId && canonical(other.text) === canonical(row.text);
+      // A muted voice may come back under new IDs or with more words.
+      return (
+        !shown.some(same) &&
+        rows.some(
+          (other) => hidden(other) && (same(other) || speaker(visible(other)) === speaker(row)),
+        )
+      );
+    });
   }
 
   private dismiss(key: string, text: string) {
@@ -243,6 +266,16 @@ export class LiveConversation {
       return { id, row };
     });
     return this.render(settings);
+  }
+
+  /** Turns that still have a row on screen in this layout; pushed-out ones have none. */
+  onScreen(settings: Preferences): Caption[] {
+    const ids = new Set<number>();
+    this.rings[settings.layout].render((line, id) => {
+      ids.add(id);
+      return line;
+    });
+    return this.previous.filter((turn) => ids.has(turn.id)).map((turn) => turn.row);
   }
 
   render(settings: Preferences): string {
