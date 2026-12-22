@@ -9,13 +9,21 @@ import {
 } from "@evenrealities/even_hub_sdk";
 import { defaults } from "../src/lab/preferences";
 
-const host = vi.hoisted(() => ({ bridge: undefined as unknown, tap: "pause" }));
+const host = vi.hoisted(() => ({
+  bridge: undefined as unknown,
+  tap: "pause",
+  displayError: () => {},
+  displayStops: 0,
+}));
 vi.mock("@evenrealities/even_hub_sdk", async (original) => ({
   ...(await original<object>()),
   waitForEvenAppBridge: async () => host.bridge,
 }));
 vi.mock("./display", () => ({
-  createDisplay: async () => ({ post() {}, refresh() {}, async idle() {}, stop() {} }),
+  createDisplay: async (_bridge: unknown, _initial: string, onError: () => void) => {
+    host.displayError = onError;
+    return { post() {}, refresh() {}, async idle() {}, stop: () => (host.displayStops += 1) };
+  },
 }));
 vi.mock("./settings", () => ({
   setupSettings: () => ({
@@ -38,6 +46,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.resetModules();
   nodes = new Map();
+  host.displayStops = 0;
   vi.stubGlobal("document", {
     visibilityState: "visible",
     getElementById: node,
@@ -120,6 +129,11 @@ test.each<[string, () => Promise<DeviceInfo | null>]>([
   ["null", async () => null],
   ["rejected", () => Promise.reject(new Error("no device"))],
   ["a ring", async () => new DeviceInfo({ model: DeviceModel.Ring1, sn: "g2" })],
+  ["a G1", async () => new DeviceInfo({ model: DeviceModel.G1, sn: "g2" })],
+  // The SDK reads both of these as a G1.
+  ["an unknown model", async () => DeviceInfo.fromJson({ model: "x", sn: "g2" })],
+  ["without a model", async () => DeviceInfo.fromJson({ sn: "g2" })],
+  ["a G2 without a serial number", async () => new DeviceInfo({ model: DeviceModel.G2, sn: "" })],
 ])("no status is trusted when the device info is %s", async (_, info) => {
   const app = await launch(info);
   await app.relink();
@@ -135,6 +149,20 @@ test("the phone says when the microphone did not return", async () => {
   expect(app.opens()).toBe(4);
   expect(node("title").textContent).toBe("Микрофон не вернулся");
   expect(node("hint").textContent).toContain("Перезапустите плагин");
+});
+
+test("a display error keeps the restart advice while there is no sound", async () => {
+  const app = await launch();
+  host.displayError();
+  expect(node("hint").textContent).toContain("Не удалось обновить текст");
+  await app.relink();
+  await vi.advanceTimersByTimeAsync(10_000);
+  host.displayError();
+  expect(node("hint").textContent).toContain("Перезапустите плагин");
+  // The advice belongs to the running conversation only.
+  await app.system(OsEventTypeList.CLICK_EVENT);
+  host.displayError();
+  expect(node("hint").textContent).toContain("Не удалось обновить текст");
 });
 
 test("a paused conversation stays closed when the glasses return", async () => {
@@ -239,4 +267,47 @@ test("callbacks that land after the stop button do not bring the conversation ba
   expect(node("title").textContent).toBe("Разговор завершён");
   await tryToResume(app);
   expect(app.opens()).toBe(1);
+});
+
+type Close = { resolve: (ok: boolean) => void; reject: (error: Error) => void };
+const closes: [string, (close: Close) => void][] = [
+  ["stays pending", () => {}],
+  ["is then refused", (close) => close.resolve(false)],
+  ["is then rejected", (close) => close.reject(new Error("close failed"))],
+];
+describe.each(closes)("pagehide during a page close that %s", (name, settle) => {
+  test.each([true, false])(
+    "unsubscribes at once and keeps the microphone off (stop confirmed: %s)",
+    async (confirmed) => {
+      const app = await launch();
+      app.bridge.audioControl.mockImplementation(async (on) => on || confirmed);
+      let close!: Close;
+      app.bridge.shutDownPageContainer.mockImplementationOnce(
+        () => new Promise<boolean>((resolve, reject) => (close = { resolve, reject })),
+      );
+      node("stop").onclick!();
+      await vi.advanceTimersByTimeAsync(0);
+      pagehide();
+      expect(app.bridge.offStatus).toHaveBeenCalledOnce();
+      expect(app.bridge.offEvents).toHaveBeenCalledOnce();
+      settle(close);
+      await tryToResume(app);
+      expect(app.opens()).toBe(1);
+      expect(app.bridge.offStatus).toHaveBeenCalledOnce();
+      expect(app.bridge.offEvents).toHaveBeenCalledOnce();
+      // Nothing is left to retry on a page that is gone.
+      expect(host.displayStops).toBe(name === "stays pending" ? 0 : 1);
+    },
+  );
+});
+
+test("pagehide unsubscribes while the microphone close is still pending", async () => {
+  const app = await launch();
+  app.bridge.audioControl.mockImplementation((on) =>
+    on ? Promise.resolve(true) : new Promise<boolean>(() => {}),
+  );
+  node("stop").onclick!();
+  pagehide();
+  expect(app.bridge.offStatus).toHaveBeenCalledOnce();
+  expect(app.bridge.offEvents).toHaveBeenCalledOnce();
 });

@@ -847,6 +847,42 @@ test.each([false, true])(
   },
 );
 
+test.each<[string, (client: ReturnType<typeof openParasloy>) => unknown, boolean[]]>([
+  ["a stop", (client) => void client.stop(), [true, false]],
+  ["a new loss", (client) => client.device(DeviceConnectType.Disconnected), [true]],
+  [
+    "a newer link",
+    (client) => {
+      relink(client);
+      client.handle({ audioEvent: frame() });
+    },
+    // Only the newer link starts the IMU, once.
+    [true, true],
+  ],
+])("an IMU start queued behind a pending one is void after %s", async (_, interrupt, expected) => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  let grant!: (ok: boolean) => void;
+  const imuControl = vi
+    .fn<(on: boolean) => Promise<boolean>>(async () => true)
+    .mockImplementationOnce(() => new Promise<boolean>((resolve) => (grant = resolve)));
+  const client = openParasloy({ audioControl: async () => true, imuControl }, vi.fn());
+  const calls = () => imuControl.mock.calls.map(([on]) => on);
+  relink(client);
+  await vi.advanceTimersByTimeAsync(0);
+  client.handle({ audioEvent: frame() });
+  interrupt(client);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls()).toEqual([true]);
+  grant(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls()).toEqual(expected);
+  await client.stop();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls().at(-1)).toBe(false);
+  expect(calls().filter(Boolean)).toHaveLength(expected.filter(Boolean).length);
+});
+
 test("a granted reopen without whole glasses frames is tried three times, then says so", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", FakeSocket);

@@ -462,9 +462,13 @@ export function openParasloy(
       if (unproven) {
         unproven = false;
         clearTimeout(micTimer);
+        const generation = link;
         // The IMU went down with the link; stop() closes it after this settles.
-        imuOpening = imuOpening?.then(() =>
-          bridge.imuControl!(true, ImuReportPace.P100).catch(() => false),
+        imuOpening = imuOpening?.then((before) =>
+          // The queue may have outlived this link or the conversation.
+          stopped || generation !== link
+            ? before
+            : bridge.imuControl!(true, ImuReportPace.P100).catch(() => false),
         );
       }
       publish();
