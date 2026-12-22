@@ -63,8 +63,10 @@ async function run(bridge: EvenAppBridge) {
   let stopping: Promise<boolean> | undefined;
   let click: ReturnType<typeof setTimeout> | undefined;
   const show = (content: string, textColor = settings.current().brightness) => {
-    const { frame, marker } = settings.current();
-    display.post({ content, textColor, frame, marker });
+    const { frame, marker, layout } = settings.current();
+    // A cleared compact screen is empty: no full-size frame over the view.
+    const framed = frame && (layout === "full" || content.trim() !== "");
+    display.post({ content, textColor, frame: framed, marker });
     return display.idle();
   };
   const start = () =>

@@ -12,7 +12,8 @@ import {
 } from "@evenrealities/even_hub_sdk";
 import { SLOT_COUNT, TEXT_WIDTH } from "../src/lab/liveConversation";
 import { latest } from "../src/lab/latest";
-import { badgeImage, badges, ROW_HEIGHT, TILE_ROWS } from "./speakers";
+import { placement, ROW_HEIGHT, screenRows, TEXT_X } from "../src/lab/placement";
+import { badgeImage, badgeTiles } from "./speakers";
 
 import type { Brightness } from "../src/lab/preferences";
 
@@ -20,21 +21,17 @@ type Frame = { content: string; textColor: Brightness; frame?: boolean; marker?:
 const RETRY_MIN = 500;
 const RETRY_MAX = 8000;
 const target = (i: number) => ({ containerID: i + 1, containerName: `line${i + 1}` });
-const border = {
-  xPosition: 12,
-  yPosition: 4,
-  width: 552,
-  height: 280,
-  borderWidth: 1,
-  borderColor: 1,
-};
+function border(rows: number) {
+  const { x, y, width, height } = placement(rows).border;
+  return { xPosition: x, yPosition: y, width, height, borderWidth: 1, borderColor: 1 };
+}
 function standbyPage(frame: Frame) {
   return {
     containerTotalNum: 1,
     textObject: [
       new TextContainerProperty({
         ...target(0),
-        ...border,
+        ...border(SLOT_COUNT),
         paddingLength: 4,
         isEventCapture: 1,
         borderWidth: frame.frame === false ? 0 : 1,
@@ -45,13 +42,15 @@ function standbyPage(frame: Frame) {
   };
 }
 function conversationPage(text: Frame[], framed: boolean) {
+  const { rowY } = placement(text.length);
+  const badges = badgeTiles(text.length).map((tile) => tile.container);
   return {
-    containerTotalNum: SLOT_COUNT + 1 + badges.length,
+    containerTotalNum: text.length + 1 + badges.length,
     listObject: [
       new ListContainerProperty({
         containerID: SLOT_COUNT + 1,
         containerName: "frame",
-        ...border,
+        ...border(text.length),
         borderWidth: framed ? 1 : 0,
         isEventCapture: 0,
         itemContainer: new ListItemContainerProperty({ itemCount: 1, itemName: [" "] }),
@@ -63,8 +62,8 @@ function conversationPage(text: Frame[], framed: boolean) {
         new TextContainerProperty({
           ...target(i),
           ...line,
-          xPosition: 560 - TEXT_WIDTH,
-          yPosition: 8 + i * ROW_HEIGHT,
+          xPosition: TEXT_X,
+          yPosition: rowY(i),
           width: TEXT_WIDTH,
           height: ROW_HEIGHT - 1,
           paddingLength: 0,
@@ -106,10 +105,9 @@ export async function createDisplay(
     const conversation = frame.content.includes("\t");
     const labels: string[] = [];
     const lines = conversation
-      ? frame.content.split("\n").map((line) => {
-          const [tag, body] = line.split("\t");
-          labels.push(tag);
-          return { content: body || " ", textColor: frame.textColor };
+      ? screenRows(frame.content).map(({ label, text }) => {
+          labels.push(label);
+          return { content: text || " ", textColor: frame.textColor };
         })
       : [frame];
     // Change the page only on entry/exit. Every caption, including a wrapped
@@ -161,18 +159,20 @@ export async function createDisplay(
       0,
       labels.findIndex((label) => label.startsWith("› ")),
     );
-    for (const [i, tile] of conversation ? badges.entries() : []) {
+    for (const [i, { first, rows, container }] of conversation
+      ? badgeTiles(lines.length).entries()
+      : []) {
       if (version !== revision) break;
       const group = labels
-        .slice(i * TILE_ROWS, (i + 1) * TILE_ROWS)
+        .slice(first, first + rows)
         .map((label) => (frame.marker === false ? label.replace(/^› /u, "  ") : label));
       const key = frame.textColor + group.join("\n");
       if (tileKeys[i] === key) continue;
       const result = await bridge
         .updateImageRawData(
           new ImageRawDataUpdate({
-            containerID: tile.containerID,
-            containerName: tile.containerName,
+            containerID: container.containerID,
+            containerName: container.containerName,
             imageData: badgeImage(group, frame.textColor),
           }),
         )

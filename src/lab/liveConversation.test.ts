@@ -1,6 +1,7 @@
 import { expect, test } from "vite-plus/test";
 import { decodeSnapshot } from "./captions";
 import { LiveConversation } from "./liveConversation";
+import { defaults } from "./preferences";
 
 const caption = (text: string, isFinal = true) => ({
   text,
@@ -208,4 +209,55 @@ test("wide Cyrillic is wrapped by the client before hardware clipping", () => {
   expect(lines.filter(Boolean).at(-1)).toMatch(/^› /u);
   expect(lines.filter(Boolean).length).toBeGreaterThan(1);
   expect(lines.join("").replaceAll(/[^Щ]/gu, "")).toBe(text);
+});
+
+const compact = { ...defaults, layout: "compact" as const };
+const speech = (screen: string) => screen.split("\n").map((line) => line.split("\t")[1] ?? "");
+
+test("compact block is a fixed three-row ring with the same in-place rules", () => {
+  const live = new LiveConversation();
+  const show = (rows: ReturnType<typeof turn>[]) => live.update(rows, compact);
+  expect(speech(show(history(2)))).toEqual(["Слово 1", "Слово 2", ""]);
+  expect(speech(show(history(4)))).toEqual(["Слово 4", "Слово 2", "Слово 3"]);
+  expect(cursor(show(history(4)).split("\n"))).toBe(1);
+  const relabeled = history(4).map((row, i) => (i === 1 ? { ...row, speakerName: "Друг" } : row));
+  expect(speech(show(relabeled))).toEqual(["Слово 4", "Слово 2", "Слово 3"]);
+  expect(show([...history(4), turn(5, "да ".repeat(120))]).split("\n")).toHaveLength(3);
+});
+
+test("switching the number of rows re-places the same speech, both ways", () => {
+  const live = new LiveConversation();
+  const full = live.update(history(5));
+  expect(speech(live.render(compact))).toEqual(["Слово 4", "Слово 5", "Слово 3"]);
+  expect(live.render(defaults)).toBe(full);
+  // The next snapshot keeps working on the new block without replaying anything.
+  expect(speech(live.update(history(6), compact))).toEqual(["Слово 4", "Слово 5", "Слово 6"]);
+});
+
+test("switching rows never brings back cleared or late history", () => {
+  const live = new LiveConversation();
+  live.update(history(4));
+  live.clear();
+  expect(live.render(compact)).toBe("");
+  expect(live.update(history(4), defaults)).toBe("");
+  expect(speech(live.update(history(5), compact))).toEqual(["Слово 5", "", ""]);
+  expect(speech(live.render(defaults)).filter(Boolean)).toEqual(["Слово 5"]);
+  // A muted turn that returns is history: it never had a place on the screen.
+  const late = new LiveConversation();
+  late.update([{ ...turn(1), muted: true }, turn(2)]);
+  late.update([turn(1), turn(2)]);
+  expect(speech(late.render(compact)).filter(Boolean)).toEqual(["Слово 2"]);
+});
+
+test("cleared speech stays hidden across a reconnect and both row counts", () => {
+  const live = new LiveConversation();
+  live.update(history(4), compact);
+  live.clear();
+  live.reset();
+  expect(live.update(history(4), compact)).toBe("");
+  expect(live.render(defaults)).toBe("");
+  // Only the continued tail gets a place, and keeps it when the rows change.
+  const continued = [...history(3), turn(4, "Слово 4 и ещё")];
+  expect(speech(live.update(continued, defaults)).filter(Boolean)).toEqual(["Слово 4 и ещё"]);
+  expect(speech(live.render(compact)).filter(Boolean)).toEqual(["Слово 4 и ещё"]);
 });

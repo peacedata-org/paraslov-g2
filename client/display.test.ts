@@ -7,6 +7,7 @@ import {
 } from "@evenrealities/even_hub_sdk";
 import { LiveConversation } from "../src/lab/liveConversation";
 import { createDisplay } from "./display";
+import { defaults } from "../src/lab/preferences";
 
 vi.mock("./speakers", async (original) => ({
   ...(await original<typeof import("./speakers")>()),
@@ -162,6 +163,19 @@ test("a rejected line still counts when a newer frame arrives during the badges"
   display.stop();
 });
 
+test("a superseded frame stops sending its speaker tiles", async () => {
+  const { bridge } = fakeGlasses();
+  const display = await createDisplay(bridge, "Слушаю", vi.fn());
+  bridge.updateImageRawData.mockImplementationOnce(async () => {
+    display.post({ content: " ", textColor: 4 });
+    return ImageRawDataUpdateResult.success;
+  });
+  display.post({ content: conversation("раз"), textColor: 4 });
+  await display.idle();
+  expect(bridge.updateImageRawData).toHaveBeenCalledOnce();
+  display.stop();
+});
+
 test("refresh after the glasses return rebuilds the latest screen only", async () => {
   const { bridge, lines } = fakeGlasses();
   const display = await createDisplay(bridge, "Слушаю", vi.fn());
@@ -177,4 +191,72 @@ test("refresh after the glasses return rebuilds the latest screen only", async (
   display.stop();
   display.refresh();
   expect(bridge.rebuildPageContainer).toHaveBeenCalledTimes(2);
+});
+
+test("compact mode is a bottom block of three rows; eight rows keep their geometry", async () => {
+  const pages: RebuildPageContainer[] = [];
+  const images: number[] = [];
+  const onError = vi.fn();
+  const display = await createDisplay(
+    {
+      createStartUpPageContainer: async () => StartUpPageCreateResult.success,
+      rebuildPageContainer: async (page: RebuildPageContainer) => {
+        pages.push(page);
+        return true;
+      },
+      textContainerUpgrade: async () => true,
+      updateImageRawData: async (image) => {
+        images.push(image.containerID!);
+        return ImageRawDataUpdateResult.success;
+      },
+    },
+    "Слушаю",
+    onError,
+  );
+  const row = {
+    text: "Да",
+    speakerName: "Я",
+    isFinal: true,
+    overlap: false,
+    uncertain: false,
+    speakerChange: false,
+  };
+  const live = new LiveConversation();
+  const show = async (layout: "full" | "compact") => {
+    display.post({ content: live.update([row], { ...defaults, layout }), textColor: 4 });
+    await display.idle();
+    const page = pages.at(-1)!;
+    const frame = page.listObject![0];
+    return {
+      total: page.containerTotalNum,
+      frame: [frame.yPosition, frame.height],
+      text: page.textObject!.map((line) => line.yPosition),
+      tiles: page.imageObject!.map((tile) => [tile.yPosition, tile.height]),
+      capture: page.textObject!.filter((line) => line.isEventCapture).length,
+    };
+  };
+  expect(await show("full")).toEqual({
+    total: 11,
+    frame: [4, 280],
+    text: [8, 42, 76, 110, 144, 178, 212, 246],
+    tiles: [
+      [8, 136],
+      [144, 136],
+    ],
+    capture: 1,
+  });
+  expect(images).toEqual([10, 11]);
+  images.length = 0;
+  expect(await show("compact")).toEqual({
+    total: 5,
+    frame: [174, 110],
+    text: [178, 212, 246],
+    tiles: [[178, 102]],
+    capture: 1,
+  });
+  expect(images).toEqual([10]);
+  expect((await show("full")).total).toBe(11);
+  expect(pages).toHaveLength(3);
+  expect(onError).not.toHaveBeenCalled();
+  display.stop();
 });

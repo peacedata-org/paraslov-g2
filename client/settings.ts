@@ -2,11 +2,21 @@ import type { EvenAppBridge } from "@evenrealities/even_hub_sdk";
 import { defaults, preferences, type Preferences } from "../src/lab/preferences";
 import { latest } from "../src/lab/latest";
 import { LiveConversation } from "../src/lab/liveConversation";
+import {
+  badge,
+  placement,
+  ROW_HEIGHT,
+  ROW_WIDTH,
+  SCREEN,
+  screenRows,
+  SPEAKER_X,
+} from "../src/lab/placement";
 
 export const storageKey = "paraslov.display.v1";
 export type StorageBridge = Pick<EvenAppBridge, "getLocalStorage" | "setLocalStorage">;
 
-export function sampleLines(settings: Preferences) {
+/** The whole sample screen, empty rows included, exactly as it goes to the glasses. */
+export function sampleScreen(settings: Preferences) {
   const sample = [
     "Пойдём через парк?",
     "Давай. Мы успеем?",
@@ -26,7 +36,46 @@ export function sampleLines(settings: Preferences) {
     uncertain: false,
     speakerChange: false,
   }));
-  return new LiveConversation().update(sample, settings).split("\n").filter(Boolean);
+  return new LiveConversation().update(sample, settings);
+}
+export const sampleLines = (settings: Preferences) =>
+  sampleScreen(settings).split("\n").filter(Boolean);
+
+const across = (x: number) => `${(x / SCREEN.width) * 100}%`;
+const down = (y: number) => `${(y / SCREEN.height) * 100}%`;
+function box(className: string, x: number, y: number, width: number, height: number) {
+  const node = document.createElement("div");
+  node.className = className;
+  Object.assign(node.style, {
+    left: across(x),
+    top: down(y),
+    width: across(width),
+    height: down(height),
+  });
+  return node;
+}
+/** The G2 screen to scale: the same rows, wraps and block the glasses get. */
+function drawPreview(preview: HTMLElement, settings: Preferences) {
+  const lines = screenRows(sampleScreen(settings));
+  const { rowY, border } = placement(lines.length);
+  const frame = box("frame", border.x, border.y, border.width, border.height);
+  frame.hidden = !settings.frame;
+  preview.style.opacity = String(0.36 + 0.16 * settings.brightness);
+  preview.replaceChildren(
+    frame,
+    ...lines.map(({ label, text }, i) => {
+      const row = box("line", SPEAKER_X, rowY(i), ROW_WIDTH, ROW_HEIGHT - 1),
+        speaker = document.createElement("span"),
+        speech = document.createElement("span");
+      const { face, side, active } = badge(label);
+      speaker.textContent = face ? `${face}${side || "  "}` : side;
+      speaker.classList.toggle("used", Boolean(label.slice(2)));
+      speaker.classList.toggle("active", settings.marker && active);
+      speech.textContent = text;
+      row.append(speaker, speech);
+      return row;
+    }),
+  );
 }
 
 export function setupSettings(onChange: (p: Preferences) => void) {
@@ -61,21 +110,7 @@ export function setupSettings(onChange: (p: Preferences) => void) {
       if (field instanceof HTMLSelectElement) field.value = String(value);
       else field.checked = field.type === "radio" ? field.value === String(value) : Boolean(value);
     }
-    preview.style.borderColor = settings.frame ? "" : "transparent";
-    preview.style.opacity = String(0.36 + 0.16 * settings.brightness);
-    preview.replaceChildren(
-      ...sampleLines(settings).map((line) => {
-        const [tag, text] = line.split("\t");
-        const row = document.createElement("div"),
-          speaker = document.createElement("span");
-        const face = tag.slice(2, -1);
-        const side = face.startsWith("<< ") ? "<<" : face.endsWith(" >>") ? ">>" : "  ";
-        speaker.textContent = face.replace(/^<< | >>$/gu, "") + side;
-        speaker.classList.toggle("active", settings.marker && tag.startsWith("› "));
-        row.append(speaker, text);
-        return row;
-      }),
-    );
+    drawPreview(preview, settings);
     get("tapNote").hidden = settings.tap !== "pause";
     const tap =
       settings.tap === "pause"

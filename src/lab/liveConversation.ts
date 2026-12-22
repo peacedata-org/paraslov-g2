@@ -3,6 +3,7 @@ import { CaptionRing, type Caption } from "./captions";
 import { defaults, type Preferences } from "./preferences";
 
 export const SLOT_COUNT = 8;
+export const COMPACT_SLOT_COUNT = 3;
 
 // Native advances measured in the G2 simulator (0.9.5). A 52-character line
 // of wide Cyrillic can overflow even though a line of narrow letters fits.
@@ -61,7 +62,8 @@ export function ownSpeech(row: Caption) {
   );
 }
 
-type Turn = { row: Caption; id: number; cleared?: string };
+// `placed` marks speech written to the screen since the last clear.
+type Turn = { row: Caption; id: number; cleared?: string; placed?: boolean };
 
 const CLEARED_LIMIT = 100;
 const words = (text: string): string[] =>
@@ -82,6 +84,7 @@ function stale(text: string, cleared: string) {
 /** Android sends a rolling window, not a stream of new rows. Speaker IDs are
  * not utterance IDs. Only the live tail can advance the physical cursor. */
 export class LiveConversation {
+  private capacity = SLOT_COUNT;
   private ring = new CaptionRing(layout, SLOT_COUNT);
   private previous: Turn[] = [];
   private sequence = 0;
@@ -94,6 +97,7 @@ export class LiveConversation {
     // bring the cleared conversation back; a new turn starts at slot one.
     for (const turn of this.previous) {
       turn.cleared = turn.row.text;
+      turn.placed = false;
       this.dismissed.delete(clearedKey(turn.row));
       this.dismissed.set(clearedKey(turn.row), turn.row.text);
     }
@@ -101,17 +105,28 @@ export class LiveConversation {
       if (this.dismissed.size <= CLEARED_LIMIT) break;
       this.dismissed.delete(key);
     }
-    this.ring = new CaptionRing(layout, SLOT_COUNT);
+    this.ring = new CaptionRing(layout, this.capacity);
   }
 
   reset() {
-    this.ring = new CaptionRing(layout, SLOT_COUNT);
+    this.ring = new CaptionRing(layout, this.capacity);
     this.previous = [];
     this.sequence = 0;
     this.speakerNumbers.clear();
   }
 
+  // Changing the number of rows re-places the same speech. Cleared turns and
+  // late history never had a place, so they do not come back.
+  private fit(settings: Preferences) {
+    const capacity = settings.layout === "compact" ? COMPACT_SLOT_COUNT : SLOT_COUNT;
+    if (capacity === this.capacity) return;
+    this.capacity = capacity;
+    this.ring = new CaptionRing(layout, capacity);
+    for (const turn of this.previous) if (turn.placed) this.ring.update(turn.row, turn.id, true);
+  }
+
   update(rows: Caption[], settings: Preferences = defaults): string {
+    this.fit(settings);
     const current = rows
       .filter((row) => !row.muted && row.text.trim() && (settings.self || !ownSpeech(row)))
       .map(visible);
@@ -175,25 +190,31 @@ export class LiveConversation {
         this.dismissed.delete(clearedKey(old?.row ?? row));
       }
       if (old) {
+        let { placed } = old;
         const changed = old.row.text !== row.text || old.row.isFinal !== row.isFinal;
         if (cleared !== undefined && i === current.length - 1) {
           this.ring.update(row, id, true);
+          placed = true;
         } else if (changed && this.ring.isTail(id)) {
           if (!old.row.isFinal && i + 1 < current.length && i + 1 >= firstNew) {
             this.ring.shareTail(id, current.slice(i + 1));
           }
           this.ring.update(row, id, true);
         } else this.ring.correct(id, old.row, row);
-      } else if (i >= firstNew) {
-        // A restored/inserted historical turn must not consume a live slot.
+        return { id, row, placed };
+      }
+      // A restored/inserted historical turn must not consume a live slot.
+      const placed = i >= firstNew;
+      if (placed) {
         this.ring.update(row, id, true);
       }
-      return { id, row };
+      return { id, row, placed };
     });
     return this.render(settings);
   }
 
   render(settings: Preferences): string {
+    this.fit(settings);
     return this.ring.render((line, id) => {
       const split = line.indexOf("\t");
       if (split <= 0) return line;

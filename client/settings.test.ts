@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { sampleLines } from "./settings";
+import { sampleLines, sampleScreen } from "./settings";
 import { defaults, preferences, brightnessAt } from "../src/lab/preferences";
 
 test("only validated display options survive a storage roundtrip", () => {
@@ -41,4 +41,16 @@ test("changing speaker style and direction preserves every sample text and slot"
   const hidden = sampleLines({ ...defaults, speakers: "hidden", self: false, direction: false });
   expect(hidden).toHaveLength(3);
   expect(hidden.every((line) => line.slice(2).startsWith(":\t"))).toBe(true);
+});
+
+test("the layout is opt-in, stored, and the preview shows the glasses' block", () => {
+  expect(defaults.layout).toBe("full");
+  expect(preferences({ brightness: 3 }).layout).toBe("full");
+  expect(preferences({ layout: "compact" }).layout).toBe("compact");
+  expect(preferences({ layout: 3 }).layout).toBe("full");
+  expect(sampleScreen(defaults).split("\n")).toHaveLength(8);
+  const rows = sampleScreen({ ...defaults, layout: "compact" }).split("\n");
+  expect(rows).toHaveLength(3);
+  // The fourth reply takes the first row, as on the glasses.
+  expect(rows[0]).toMatch(/Тогда зайдём за кофе/u);
 });
