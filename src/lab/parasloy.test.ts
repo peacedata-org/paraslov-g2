@@ -1174,6 +1174,64 @@ test.each([
   },
 );
 
+test.each([
+  ["full", "compact"],
+  ["compact", "full"],
+] as const)(
+  "%s: a blank reserved row does not replace the microphone notice, also in %s",
+  async (first, second) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const show = vi.fn();
+    const client = openParasloy({ audioControl: async () => true }, show, undefined, {
+      ...defaults,
+      layout: first,
+    });
+    const screen = () => show.mock.lastCall![0] as string;
+    const ws = FakeSocket.sockets[0];
+    ws.open();
+    const t1 = said("t1", "Давайте встретимся сегодня вечером у входа", false);
+    const t2 = said("t2", "Подожди я сейчас проверю расписание и сразу перезвоню");
+    publish(ws, t1, t2);
+    await vi.advanceTimersByTimeAsync(300);
+    relink(client);
+    let rows = [t1, t2];
+    const repeat = async () => {
+      for (let n = 0; n < 4; n++) {
+        publish(ws, ...rows);
+        await vi.advanceTimersByTimeAsync(3000);
+      }
+    };
+    await repeat();
+    expect(screen()).toContain("Микрофон не вернулся");
+    // Three rows kept only the second line of t1, and the shorter words leave it blank.
+    rows = [said("t1", "Давайте встретимся сегодня вечером", false), t2];
+    await repeat();
+    const expectShown = (layout: "full" | "compact") => {
+      if (layout === "full") expect(screen()).toContain("Давайте встретимся сегодня вечером");
+      else expect(screen()).toContain("Микрофон не вернулся");
+    };
+    expectShown(first);
+    for (const layout of [second, first, second]) {
+      client.configure({ ...defaults, layout });
+      await vi.advanceTimersByTimeAsync(300);
+      expectShown(layout);
+    }
+    // The blank row stays reserved and the cursor stays on the latest turn.
+    client.configure({ ...defaults, layout: "compact" });
+    publish(ws, ...rows, said("t3", "Три"));
+    await vi.advanceTimersByTimeAsync(300);
+    const lines = screen().split("\n");
+    expect(lines.map((line) => line.split("\t")[1] ?? "")).toEqual([
+      expect.stringContaining("перезвоню"),
+      "Три",
+      expect.stringContaining("Подожди"),
+    ]);
+    expect(lines.findIndex((line) => line.startsWith("› "))).toBe(1);
+    await client.stop();
+  },
+);
+
 test("an ACK or a repeat of old speech does not replace the microphone notice", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", FakeSocket);

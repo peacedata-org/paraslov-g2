@@ -268,11 +268,11 @@ export class LiveConversation {
     return this.render(settings);
   }
 
-  /** Turns that still have a row on screen in this layout; pushed-out ones have none. */
+  /** Turns that still show words in this layout; pushed-out and blank reserved rows do not count. */
   onScreen(settings: Preferences): Caption[] {
     const ids = new Set<number>();
     this.rings[settings.layout].render((line, id) => {
-      ids.add(id);
+      if (line) ids.add(id);
       return line;
     });
     return this.previous.filter((turn) => ids.has(turn.id)).map((turn) => turn.row);
