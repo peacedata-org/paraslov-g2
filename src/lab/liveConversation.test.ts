@@ -225,7 +225,7 @@ test("compact block is a fixed three-row ring with the same in-place rules", () 
   expect(show([...history(4), turn(5, "да ".repeat(120))]).split("\n")).toHaveLength(3);
 });
 
-test("switching the number of rows re-places the same speech, both ways", () => {
+test("switching the number of rows shows the same speech, both ways", () => {
   const live = new LiveConversation();
   const full = live.update(history(5));
   expect(speech(live.render(compact))).toEqual(["Слово 4", "Слово 5", "Слово 3"]);
@@ -260,4 +260,93 @@ test("cleared speech stays hidden across a reconnect and both row counts", () =>
   const continued = [...history(3), turn(4, "Слово 4 и ещё")];
   expect(speech(live.update(continued, defaults)).filter(Boolean)).toEqual(["Слово 4 и ещё"]);
   expect(speech(live.render(compact)).filter(Boolean)).toEqual(["Слово 4 и ещё"]);
+});
+
+const switched = (live: LiveConversation) => {
+  live.render(compact);
+  return live.render(defaults);
+};
+
+test("switching rows keeps the gap and reservation of a shortened partial", () => {
+  const live = new LiveConversation();
+  const base = history(8);
+  live.update(base);
+  const long = live.update([...base, turn(9, "да ".repeat(16).trim(), false)]);
+  expect(switched(live)).toBe(long);
+  const short = live.update([...base, turn(9, "Да")]);
+  expect(speech(short).slice(0, 2)).toEqual(["", "Да"]);
+  expect(switched(live)).toBe(short);
+  const next = live.update([...base, turn(9, "Да"), turn(10)]);
+  expect(speech(next).slice(0, 3)).toEqual(["", "Да", "Слово 10"]);
+  expect(cursor(next.split("\n"))).toBe(3);
+});
+
+test("switching rows keeps the cursor after the window drops a turn", () => {
+  const live = new LiveConversation();
+  const base = history(22);
+  let screen = "";
+  for (let n = 1; n <= 21; n++) screen = live.update(base.slice(Math.max(0, n - 20), n));
+  expect(cursor(screen.split("\n"))).toBe(5);
+  expect(switched(live)).toBe(screen);
+  expect(cursor(live.update(base.slice(2)).split("\n"))).toBe(6);
+});
+
+test("switching rows does not restore overwritten turns after a retraction", () => {
+  const live = new LiveConversation();
+  live.update(history(11));
+  expect(live.update(history(3))).toBe("");
+  expect(live.render(compact)).toBe("");
+  expect(live.render(defaults)).toBe("");
+});
+
+test.each([["Я хочу кофе"], ["Я", "Я хочу", "Я хочу кофе"]])(
+  "a restarted session reusing a cleared ID is shown (%s)",
+  (...partials) => {
+    const live = new LiveConversation();
+    live.update([turn(1, "Я закажу такси")]);
+    live.clear();
+    live.reset();
+    let screen = "";
+    for (const text of partials) screen = live.update([turn(1, text, false)]);
+    expect(speech(screen)[0]).toBe("Я хочу кофе…");
+  },
+);
+
+test("an unrelated replacement of a cleared partial is shown", () => {
+  const live = new LiveConversation();
+  live.update([turn(1, "Я дома", false)]);
+  live.clear();
+  expect(speech(live.update([turn(2, "Я ухожу")]))[0]).toBe("Я ухожу");
+});
+
+test("a re-segmented cleared partial stays hidden across a reconnect", () => {
+  const live = new LiveConversation();
+  live.update([turn(1, "Секрет", false)]);
+  live.clear();
+  expect(live.update([turn(2, "Секрет.")])).toBe("");
+  live.reset();
+  expect(live.update([turn(2, "Секрет.")])).toBe("");
+});
+
+test.each([
+  ["Привет", "Привет!"],
+  ["северозапад", "северо-запад"],
+])("punctuation does not bring back cleared %s", (before, after) => {
+  for (const row of [(text: string) => caption(text), (text: string) => turn(1, text)]) {
+    const live = new LiveConversation();
+    live.update([row(before)]);
+    live.clear();
+    expect(live.update([row(after)])).toBe("");
+    live.reset();
+    expect(live.update([row(after)])).toBe("");
+  }
+});
+
+test("an extended final and the next turn in one snapshot are both shown after a clear", () => {
+  const live = new LiveConversation();
+  live.update([turn(1, "Закажи", false)]);
+  live.clear();
+  const screen = live.update([turn(1, "Закажи такси"), turn(2, "Хорошо")]);
+  expect(speech(screen).slice(0, 3)).toEqual(["Закажи такси", "Хорошо", ""]);
+  expect(speech(live.render(compact))).toEqual(["Закажи такси", "Хорошо", ""]);
 });

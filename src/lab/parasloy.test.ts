@@ -163,6 +163,36 @@ test.each([60, 300])(
   },
 );
 
+test("switching rows while a paint is pending keeps the real placement", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  let release: (() => void) | undefined;
+  let hold = false;
+  const show = vi.fn<(text: string) => Promise<void> | undefined>(() =>
+    hold ? new Promise<void>((resolve) => (release = resolve)) : undefined,
+  );
+  const client = openParasloy({ audioControl: async () => true }, show);
+  const ws = FakeSocket.sockets[0];
+  ws.open();
+  const base = Array.from({ length: 8 }, (_, i) => said("t" + (i + 1), "Слово " + i));
+  const send = async (...rows: object[]) => {
+    publish(ws, ...base, ...rows);
+    await vi.advanceTimersByTimeAsync(300);
+  };
+  await send();
+  await send(said("t9", "да ".repeat(16).trim(), false));
+  hold = true;
+  await send(said("t9", "Да"));
+  client.configure({ ...defaults, layout: "compact" });
+  client.configure(defaults);
+  hold = false;
+  release!();
+  await send(said("t9", "Да"), said("t10", "Дальше"));
+  const rows = show.mock.lastCall![0].split("\n").map((line) => line.split("\t")[1] ?? "");
+  expect(rows.slice(0, 3)).toEqual(["", "Да", "Дальше"]);
+  await client.stop();
+});
+
 test("repeated snapshots do not wake text, new words do, and a retraction clears it", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", FakeSocket);

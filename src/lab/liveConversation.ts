@@ -62,8 +62,8 @@ export function ownSpeech(row: Caption) {
   );
 }
 
-// `placed` marks speech written to the screen since the last clear.
-type Turn = { row: Caption; id: number; cleared?: string; placed?: boolean };
+// `replay`: cleared speech matched across a reconnect or a new ID, not followed in place.
+type Turn = { row: Caption; id: number; cleared?: string; replay?: boolean };
 
 const CLEARED_LIMIT = 100;
 const words = (text: string): string[] =>
@@ -71,21 +71,32 @@ const words = (text: string): string[] =>
     .toLocaleLowerCase("ru")
     .replaceAll("ё", "е")
     .match(/[\p{L}\p{N}]+/gu) ?? [];
-const clearedKey = (row: Caption) => row.turnId ?? "text:" + words(row.text).join(" ");
+// Hyphens and spacing are punctuation too: only the letters identify legacy speech.
+const clearedKey = (row: Caption) => row.turnId ?? "text:" + words(row.text).join("");
 
 // A replay, punctuation or a same-length correction of cleared speech is not new
-// speech. A reused ID with unrelated text belongs to a restarted Android session.
-function stale(text: string, cleared: string) {
+// speech. A reused ID with unrelated text belongs to a restarted Android session,
+// so without the same live turn most words must match, not just a common "я".
+function stale(text: string, cleared: string, replay: boolean) {
   const now = words(text);
   const old = words(cleared);
-  return now.length <= old.length && (!now.length || now.some((word) => old.includes(word)));
+  if (!now.length || now.join("") === old.join("")) return true;
+  if (now.length > old.length) return false;
+  const kept = now.filter((word) => old.includes(word)).length;
+  return replay ? kept * 2 > now.length : kept > 0;
 }
+
+// Both layouts follow every change, so switching never has to re-place speech:
+// gaps, cursor and reservations stay where each block really has them.
+const blankRings = () => ({
+  full: new CaptionRing(layout, SLOT_COUNT),
+  compact: new CaptionRing(layout, COMPACT_SLOT_COUNT),
+});
 
 /** Android sends a rolling window, not a stream of new rows. Speaker IDs are
  * not utterance IDs. Only the live tail can advance the physical cursor. */
 export class LiveConversation {
-  private capacity = SLOT_COUNT;
-  private ring = new CaptionRing(layout, SLOT_COUNT);
+  private rings = blankRings();
   private previous: Turn[] = [];
   private sequence = 0;
   private speakerNumbers = new Map<string, number>();
@@ -97,36 +108,28 @@ export class LiveConversation {
     // bring the cleared conversation back; a new turn starts at slot one.
     for (const turn of this.previous) {
       turn.cleared = turn.row.text;
-      turn.placed = false;
-      this.dismissed.delete(clearedKey(turn.row));
-      this.dismissed.set(clearedKey(turn.row), turn.row.text);
+      this.dismiss(clearedKey(turn.row), turn.row.text);
     }
-    for (const key of this.dismissed.keys()) {
+    this.rings = blankRings();
+  }
+
+  private dismiss(key: string, text: string) {
+    this.dismissed.delete(key);
+    this.dismissed.set(key, text);
+    for (const oldest of this.dismissed.keys()) {
       if (this.dismissed.size <= CLEARED_LIMIT) break;
-      this.dismissed.delete(key);
+      this.dismissed.delete(oldest);
     }
-    this.ring = new CaptionRing(layout, this.capacity);
   }
 
   reset() {
-    this.ring = new CaptionRing(layout, this.capacity);
+    this.rings = blankRings();
     this.previous = [];
     this.sequence = 0;
     this.speakerNumbers.clear();
   }
 
-  // Changing the number of rows re-places the same speech. Cleared turns and
-  // late history never had a place, so they do not come back.
-  private fit(settings: Preferences) {
-    const capacity = settings.layout === "compact" ? COMPACT_SLOT_COUNT : SLOT_COUNT;
-    if (capacity === this.capacity) return;
-    this.capacity = capacity;
-    this.ring = new CaptionRing(layout, capacity);
-    for (const turn of this.previous) if (turn.placed) this.ring.update(turn.row, turn.id, true);
-  }
-
   update(rows: Caption[], settings: Preferences = defaults): string {
-    this.fit(settings);
     const current = rows
       .filter((row) => !row.muted && row.text.trim() && (settings.self || !ownSpeech(row)))
       .map(visible);
@@ -141,11 +144,16 @@ export class LiveConversation {
     let from = 0;
     let firstNew = 0;
     const retained = current.map((row, position) => {
-      const index = previous.findIndex((old, i) =>
-        row.turnId
-          ? old.row.turnId === row.turnId
-          : i >= from && !old.row.turnId && old.row.text === row.text,
-      );
+      const legacy = (same: (old: Turn) => boolean) =>
+        previous.findIndex((old, i) => i >= from && !old.row.turnId && same(old));
+      let index = row.turnId
+        ? previous.findIndex((old) => old.row.turnId === row.turnId)
+        : legacy((old) => old.row.text === row.text);
+      // Cleared legacy speech is still the same turn after new punctuation.
+      if (index < 0 && !row.turnId)
+        index = legacy(
+          (old) => old.cleared !== undefined && clearedKey(old.row) === clearedKey(row),
+        );
       if (index < 0) return undefined;
       from = index + 1;
       firstNew = position + 1;
@@ -174,7 +182,9 @@ export class LiveConversation {
     ) {
       retained[firstNew] = tail;
     }
-    for (const old of previous) if (!retained.includes(old)) this.ring.forget(old.id);
+    const rings = Object.values(this.rings);
+    for (const old of previous)
+      if (!retained.includes(old)) for (const ring of rings) ring.forget(old.id);
 
     this.previous = current.map((row, i) => {
       const old = retained[i];
@@ -186,36 +196,40 @@ export class LiveConversation {
           ? this.dismissed.get(clearedKey(row))
           : undefined;
       if (cleared !== undefined) {
-        if (stale(row.text, cleared)) return { id, row, cleared };
-        this.dismissed.delete(clearedKey(old?.row ?? row));
+        const replay = !old || old.replay || old.row.turnId !== row.turnId;
+        if (stale(row.text, cleared, replay)) {
+          // Remember a new ID too: the next reconnect replays that one.
+          const shorter = words(row.text).length < words(cleared).length;
+          this.dismiss(clearedKey(row), shorter ? cleared : row.text);
+          return { id, row, cleared, replay };
+        }
+        if (old && old.row.turnId === row.turnId) this.dismissed.delete(clearedKey(old.row));
+        this.dismissed.delete(clearedKey(row));
       }
       if (old) {
-        let { placed } = old;
         const changed = old.row.text !== row.text || old.row.isFinal !== row.isFinal;
-        if (cleared !== undefined && i === current.length - 1) {
-          this.ring.update(row, id, true);
-          placed = true;
-        } else if (changed && this.ring.isTail(id)) {
-          if (!old.row.isFinal && i + 1 < current.length && i + 1 >= firstNew) {
-            this.ring.shareTail(id, current.slice(i + 1));
-          }
-          this.ring.update(row, id, true);
-        } else this.ring.correct(id, old.row, row);
-        return { id, row, placed };
+        // New words revive the cleared tail, even with its successors already here.
+        const revived = cleared !== undefined && i + 1 >= firstNew;
+        for (const ring of rings) {
+          if (revived) ring.update(row, id, true);
+          else if (changed && ring.isTail(id)) {
+            if (!old.row.isFinal && i + 1 < current.length && i + 1 >= firstNew) {
+              ring.shareTail(id, current.slice(i + 1));
+            }
+            ring.update(row, id, true);
+          } else ring.correct(id, old.row, row);
+        }
+      } else if (i >= firstNew) {
+        // A restored/inserted historical turn must not consume a live slot.
+        for (const ring of rings) ring.update(row, id, true);
       }
-      // A restored/inserted historical turn must not consume a live slot.
-      const placed = i >= firstNew;
-      if (placed) {
-        this.ring.update(row, id, true);
-      }
-      return { id, row, placed };
+      return { id, row };
     });
     return this.render(settings);
   }
 
   render(settings: Preferences): string {
-    this.fit(settings);
-    return this.ring.render((line, id) => {
+    return this.rings[settings.layout].render((line, id) => {
       const split = line.indexOf("\t");
       if (split <= 0) return line;
       const tag = line.slice(0, split - 1);
