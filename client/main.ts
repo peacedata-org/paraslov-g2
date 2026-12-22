@@ -1,4 +1,5 @@
 import {
+  DeviceConnectType,
   OsEventTypeList as Event,
   waitForEvenAppBridge,
   type EvenAppBridge,
@@ -57,18 +58,6 @@ async function run(bridge: EvenAppBridge) {
     diagnostics.displayErrors = Math.min(0x7fffffff, diagnostics.displayErrors + 1);
     label("hint", "Не удалось обновить текст. Проверьте соединение с очками.");
   });
-  let received = false;
-  bridge.onDeviceStatusChanged((device) => {
-    received = true;
-    label("device", glassesLabel(device.connectType));
-  });
-  void bridge
-    .getDeviceInfo()
-    .then((device) => {
-      if (!received) label("device", glassesLabel(device?.status?.connectType));
-    })
-    .catch(() => label("device", "Неизвестно"));
-
   let ending = false;
   let paused = false;
   let stopping: Promise<boolean> | undefined;
@@ -89,6 +78,30 @@ async function run(bridge: EvenAppBridge) {
       diagnostics,
     );
   let session = start();
+  let received = false;
+  let glassesSn: string | undefined;
+  let glassesLost = false;
+  bridge.onDeviceStatusChanged((device) => {
+    // A ring reports its own status; it must not reopen the glasses microphone.
+    if (glassesSn && device.sn !== glassesSn) return;
+    received = true;
+    const type = device.connectType;
+    label("device", glassesLabel(type));
+    if (type === DeviceConnectType.Disconnected || type === DeviceConnectType.ConnectionFailed)
+      glassesLost = true;
+    else if (type === DeviceConnectType.Connected && glassesLost) {
+      glassesLost = false;
+      if (!ending) display.refresh();
+    }
+    if (!ending && !paused) session.device(type);
+  });
+  void bridge
+    .getDeviceInfo()
+    .then((device) => {
+      glassesSn = device?.sn;
+      if (!received) label("device", glassesLabel(device?.status?.connectType));
+    })
+    .catch(() => label("device", "Неизвестно"));
   function halt() {
     stopping ??= session.stop().catch(() => false);
     return stopping;
@@ -113,6 +126,7 @@ async function run(bridge: EvenAppBridge) {
     resume.hidden = true;
     background.hidden = false;
     session = start();
+    if (glassesLost) session.device(DeviceConnectType.Disconnected);
   }
   async function pause() {
     if (ending || paused) return;

@@ -61,7 +61,23 @@ export function ownSpeech(row: Caption) {
   );
 }
 
-type Turn = { row: Caption; id: number };
+type Turn = { row: Caption; id: number; cleared?: string };
+
+const CLEARED_LIMIT = 100;
+const words = (text: string): string[] =>
+  text
+    .toLocaleLowerCase("ru")
+    .replaceAll("ё", "е")
+    .match(/[\p{L}\p{N}]+/gu) ?? [];
+const clearedKey = (row: Caption) => row.turnId ?? "text:" + words(row.text).join(" ");
+
+// A replay, punctuation or a same-length correction of cleared speech is not new
+// speech. A reused ID with unrelated text belongs to a restarted Android session.
+function stale(text: string, cleared: string) {
+  const now = words(text);
+  const old = words(cleared);
+  return now.length <= old.length && (!now.length || now.some((word) => old.includes(word)));
+}
 
 /** Android sends a rolling window, not a stream of new rows. Speaker IDs are
  * not utterance IDs. Only the live tail can advance the physical cursor. */
@@ -70,12 +86,21 @@ export class LiveConversation {
   private previous: Turn[] = [];
   private sequence = 0;
   private speakerNumbers = new Map<string, number>();
-  private clearedTail?: number;
+  // Survives reset(): after a reconnect Android replays the same turns.
+  private dismissed = new Map<string, string>();
 
   clear() {
     // Keep the snapshot anchors, not the old screen. A heartbeat must not
     // bring the cleared conversation back; a new turn starts at slot one.
-    this.clearedTail = this.previous.at(-1)?.id;
+    for (const turn of this.previous) {
+      turn.cleared = turn.row.text;
+      this.dismissed.delete(clearedKey(turn.row));
+      this.dismissed.set(clearedKey(turn.row), turn.row.text);
+    }
+    for (const key of this.dismissed.keys()) {
+      if (this.dismissed.size <= CLEARED_LIMIT) break;
+      this.dismissed.delete(key);
+    }
     this.ring = new CaptionRing(layout, SLOT_COUNT);
   }
 
@@ -83,7 +108,6 @@ export class LiveConversation {
     this.ring = new CaptionRing(layout, SLOT_COUNT);
     this.previous = [];
     this.sequence = 0;
-    this.clearedTail = undefined;
     this.speakerNumbers.clear();
   }
 
@@ -139,23 +163,29 @@ export class LiveConversation {
 
     this.previous = current.map((row, i) => {
       const old = retained[i];
+      const id = old?.id ?? ++this.sequence;
+      // Without IDs, equal text is only known to be a replay right after reset.
+      const cleared = old
+        ? old.cleared
+        : row.turnId || !previous.length
+          ? this.dismissed.get(clearedKey(row))
+          : undefined;
+      if (cleared !== undefined) {
+        if (stale(row.text, cleared)) return { id, row, cleared };
+        this.dismissed.delete(clearedKey(old?.row ?? row));
+      }
       if (old) {
         const changed = old.row.text !== row.text || old.row.isFinal !== row.isFinal;
-        if (old.id === this.clearedTail && old.row.text !== row.text && i === current.length - 1) {
-          this.clearedTail = undefined;
-          this.ring.update(row, old.id, true);
-        } else if (changed && this.ring.isTail(old.id)) {
+        if (cleared !== undefined && i === current.length - 1) {
+          this.ring.update(row, id, true);
+        } else if (changed && this.ring.isTail(id)) {
           if (!old.row.isFinal && i + 1 < current.length && i + 1 >= firstNew) {
-            this.ring.shareTail(old.id, current.slice(i + 1));
+            this.ring.shareTail(id, current.slice(i + 1));
           }
-          this.ring.update(row, old.id, true);
-        } else this.ring.correct(old.id, old.row, row);
-        return { id: old.id, row };
-      }
-      const id = ++this.sequence;
-      // A restored/inserted historical turn must not consume a live slot.
-      if (i >= firstNew) {
-        this.clearedTail = undefined;
+          this.ring.update(row, id, true);
+        } else this.ring.correct(id, old.row, row);
+      } else if (i >= firstNew) {
+        // A restored/inserted historical turn must not consume a live slot.
         this.ring.update(row, id, true);
       }
       return { id, row };

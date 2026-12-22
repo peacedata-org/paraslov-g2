@@ -1,5 +1,10 @@
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import { AudioEvent, AudioInputSource, AudioSpeakerRole } from "@evenrealities/even_hub_sdk";
+import {
+  AudioEvent,
+  AudioInputSource,
+  AudioSpeakerRole,
+  DeviceConnectType,
+} from "@evenrealities/even_hub_sdk";
 import { audioFrame, openParasloy } from "./parasloy";
 import { defaults } from "./preferences";
 import { LiveConversation } from "./liveConversation";
@@ -449,4 +454,171 @@ test("accepts 20-caption snapshots and keeps the newest on screen", async () => 
   expect(screen).toHaveLength(8);
   expect(screen.join("\n")).toContain("реплика 19");
   expect(screen.join("\n")).not.toContain("реплика 0\n");
+});
+
+const said = (turnId: string, text: string, isFinal = true) => ({
+  turnId,
+  text,
+  isFinal,
+  speakerName: "Я",
+  uncertain: false,
+  overlap: false,
+  speakerChange: false,
+});
+const publish = (ws: FakeSocket, ...captions: object[]) =>
+  ws.onmessage?.({ data: JSON.stringify({ version: 1, captions }) });
+
+test("cleared speech stays cleared across reconnect replay; new speech still arrives", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const show = vi.fn();
+  const client = openParasloy({ audioControl: async () => true }, show);
+  const screen = () => show.mock.lastCall![0] as string;
+  let ws = FakeSocket.sockets[0];
+  ws.open();
+  publish(ws, said("t1", "Старая фраза"), said("t2", "Встретимся в пять", false));
+  await vi.advanceTimersByTimeAsync(250);
+  client.clear();
+  expect(screen()).not.toContain("фраза");
+  ws.close();
+  await vi.advanceTimersByTimeAsync(500);
+  ws = FakeSocket.sockets[1];
+  ws.open();
+  // Android sends an empty snapshot on start, then replays its history.
+  publish(ws);
+  publish(ws, said("t1", "Старая фраза"), said("t2", "Встретимся в 5."));
+  await vi.advanceTimersByTimeAsync(300);
+  expect(screen()).not.toContain("фраза");
+  expect(screen()).not.toContain("Встретимся");
+  publish(ws, said("t1", "Старая фраза"), said("t2", "Встретимся в 5."), said("t3", "Новая"));
+  await vi.advanceTimersByTimeAsync(300);
+  expect(screen()).toContain("Новая");
+  expect(screen()).not.toContain("Встретимся");
+  expect(screen()).not.toContain("фраза");
+  await client.stop();
+});
+
+test("a final with new words revives the cleared tail; a restarted session is not hidden", () => {
+  const live = new LiveConversation();
+  live.update([said("t1", "Я буду", false)]);
+  live.clear();
+  expect(live.update([said("t1", "Я буду.")])).toBe("");
+  expect(live.update([said("t1", "Я буду дома.")])).toContain("Я буду дома.");
+  live.clear();
+  live.update([]);
+  expect(live.update([said("t1", "Привет")])).toContain("Привет");
+});
+
+test("clear overtakes a repaint that is still in flight", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const releases: (() => void)[] = [];
+  const show = vi.fn<(text: string) => Promise<void>>(
+    () => new Promise<void>((resolve) => releases.push(resolve)),
+  );
+  const client = openParasloy({ audioControl: async () => true }, show);
+  releases.shift()!();
+  const ws = FakeSocket.sockets[0];
+  ws.open();
+  await vi.advanceTimersByTimeAsync(400);
+  releases.shift()?.();
+  publish(ws, said("t1", "Секрет"));
+  await vi.advanceTimersByTimeAsync(400);
+  expect(show.mock.lastCall![0]).toContain("Секрет");
+  client.clear();
+  expect(show.mock.lastCall![0]).not.toContain("Секрет");
+  const calls = show.mock.calls.length;
+  for (const release of releases.splice(0)) release();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(show.mock.calls.slice(calls).join()).not.toContain("Секрет");
+  await client.stop();
+});
+
+const microphoneCalls = (audioControl: { mock: { calls: unknown[][] } }) =>
+  audioControl.mock.calls.filter(([on]) => on).length;
+
+test("only a lost glasses link reopens the microphone", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const audioControl = vi.fn<(on: boolean) => Promise<boolean>>(async () => true);
+  const imuControl = vi.fn(async () => true);
+  const client = openParasloy({ audioControl, imuControl }, vi.fn());
+  const ws = FakeSocket.sockets[0];
+  ws.open();
+  client.handle({ audioEvent: frame() });
+  // Silence, a repeated status and an Android reconnect are not a glasses break.
+  await vi.advanceTimersByTimeAsync(10_000);
+  client.device(DeviceConnectType.Connected);
+  client.device(DeviceConnectType.Connecting);
+  ws.close();
+  await vi.advanceTimersByTimeAsync(500);
+  const next = FakeSocket.sockets[1];
+  next.open();
+  expect(microphoneCalls(audioControl)).toBe(1);
+  client.handle({ audioEvent: frame() });
+  next.sent.length = 0;
+  client.device(DeviceConnectType.Disconnected);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(microphoneCalls(audioControl)).toBe(1);
+  client.device(DeviceConnectType.Connecting);
+  client.device(DeviceConnectType.Connected);
+  client.device(DeviceConnectType.Connected);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(microphoneCalls(audioControl)).toBe(2);
+  expect(imuControl).toHaveBeenCalledTimes(2);
+  client.handle({ audioEvent: frame() });
+  expect(next.sent).toContain(JSON.stringify({ type: "gap" }));
+  await client.stop();
+  client.device(DeviceConnectType.ConnectionFailed);
+  client.device(DeviceConnectType.Connected);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(microphoneCalls(audioControl)).toBe(2);
+});
+
+test("a refused reopen is retried a bounded number of times and stops for audio or stop", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const audioControl = vi
+    .fn<(on: boolean) => Promise<boolean>>(async () => false)
+    .mockResolvedValueOnce(true);
+  const client = openParasloy({ audioControl }, vi.fn());
+  const relink = () => {
+    client.device(DeviceConnectType.Disconnected);
+    client.device(DeviceConnectType.Connected);
+  };
+  relink();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(microphoneCalls(audioControl)).toBe(4);
+  // The host resumed audio by itself.
+  relink();
+  await vi.advanceTimersByTimeAsync(500);
+  client.handle({ audioEvent: frame() });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(microphoneCalls(audioControl)).toBe(5);
+  relink();
+  await vi.advanceTimersByTimeAsync(500);
+  await client.stop();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(microphoneCalls(audioControl)).toBe(6);
+});
+
+test("a reopen that lands after a manual stop is closed again", async () => {
+  vi.stubGlobal("WebSocket", FakeSocket);
+  let grant!: (ok: boolean) => void;
+  const audioControl = vi.fn<(on: boolean) => Promise<boolean>>(async () => true);
+  const client = openParasloy({ audioControl }, vi.fn());
+  await Promise.resolve();
+  audioControl.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        grant = resolve;
+      }),
+  );
+  client.device(DeviceConnectType.Disconnected);
+  client.device(DeviceConnectType.Connected);
+  await vi.waitFor(() => expect(microphoneCalls(audioControl)).toBe(2));
+  const stopped = client.stop();
+  grant(true);
+  expect(await stopped).toBe(true);
+  expect(audioControl.mock.calls.map(([on]) => on)).toEqual([true, true, false, false]);
 });

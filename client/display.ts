@@ -17,6 +17,8 @@ import { badgeImage, badges, ROW_HEIGHT, TILE_ROWS } from "./speakers";
 import type { Brightness } from "../src/lab/preferences";
 
 type Frame = { content: string; textColor: Brightness; frame?: boolean; marker?: boolean };
+const RETRY_MIN = 500;
+const RETRY_MAX = 8000;
 const target = (i: number) => ({ containerID: i + 1, containerName: `line${i + 1}` });
 const border = {
   xPosition: 12,
@@ -83,17 +85,24 @@ export async function createDisplay(
   initial: string,
   onError: () => void,
 ) {
-  let sent: Frame[] = [{ content: initial, textColor: 4 }];
+  let last: Frame = { content: initial, textColor: 4 };
+  // undefined: the SDK did not confirm this line, so its content is unknown.
+  let sent: (Frame | undefined)[] = [last];
   const created = await bridge.createStartUpPageContainer(
-    new CreateStartUpPageContainer(standbyPage(sent[0])),
+    new CreateStartUpPageContainer(standbyPage(last)),
   );
   if (created !== StartUpPageCreateResult.success) throw new Error("G2 page rejected");
   let tileKeys: string[] = [];
   let framed = true;
   let cursor = 0;
   let revision = 0;
-  const output = latest<Frame>(async (frame) => {
-    const version = revision;
+  // A new page is due when wantedPage moves past builtPage.
+  let wantedPage = 0;
+  let builtPage = 0;
+  let stopped = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let delay = RETRY_MIN;
+  async function deliver(frame: Frame, version: number) {
     const conversation = frame.content.includes("\t");
     const labels: string[] = [];
     const lines = conversation
@@ -106,22 +115,29 @@ export async function createDisplay(
     // Change the page only on entry/exit. Every caption, including a wrapped
     // continuation, has a fixed physical x coordinate for the entire call.
     const nextFrame = frame.frame !== false;
-    if (lines.length !== sent.length || nextFrame !== framed) {
+    const epoch = wantedPage;
+    if (epoch !== builtPage || lines.length !== sent.length || nextFrame !== framed) {
       const page = conversation ? conversationPage(lines, nextFrame) : standbyPage(frame);
+      builtPage = -1;
       if (!(await bridge.rebuildPageContainer(new RebuildPageContainer(page))))
         throw new Error("G2 page rejected");
-      sent = lines;
+      builtPage = epoch;
+      sent = [...lines];
       framed = nextFrame;
       tileKeys = [];
     }
     // A snapshot can span the wrap. Paint from the previous cursor so a
     // batch following slot 7 reaches the SDK as 8, 1, 2 rather than 1, 2, 8.
+    let failed = false;
     for (let step = 0; step < lines.length; step++) {
+      // The newer frame covers every line; do not keep painting a stale one.
+      if (version !== revision) break;
       const i = (cursor + step) % lines.length;
       const line = lines[i];
+      const shown = sent[i];
       if (
-        sent[i].content === line.content &&
-        (line.content === " " || sent[i].textColor === line.textColor)
+        shown?.content === line.content &&
+        (line.content === " " || shown.textColor === line.textColor)
       )
         continue;
       const update = new TextContainerUpgrade({
@@ -129,40 +145,79 @@ export async function createDisplay(
         content: line.content,
         textColor: line.textColor,
       });
-      if (!(await bridge.textContainerUpgrade(update))) throw new Error("G2 update failed");
-      sent[i] = line;
+      // One rejected line must not hold back the others.
+      if (await bridge.textContainerUpgrade(update).catch(() => false)) sent[i] = line;
+      else {
+        sent[i] = undefined;
+        failed = true;
+      }
+    }
+    // A superseded frame still reports its rejected lines to the error counter.
+    if (version !== revision) {
+      if (failed) throw new Error("G2 update failed");
+      return;
     }
     cursor = Math.max(
       0,
       labels.findIndex((label) => label.startsWith("› ")),
     );
-    if (!conversation) return;
-    for (const [i, tile] of badges.entries()) {
-      if (version !== revision) return;
+    for (const [i, tile] of conversation ? badges.entries() : []) {
+      if (version !== revision) break;
       const group = labels
         .slice(i * TILE_ROWS, (i + 1) * TILE_ROWS)
         .map((label) => (frame.marker === false ? label.replace(/^› /u, "  ") : label));
       const key = frame.textColor + group.join("\n");
       if (tileKeys[i] === key) continue;
-      const result = await bridge.updateImageRawData(
-        new ImageRawDataUpdate({
-          containerID: tile.containerID,
-          containerName: tile.containerName,
-          imageData: badgeImage(group, frame.textColor),
-        }),
-      );
-      if (result !== ImageRawDataUpdateResult.success) throw new Error("G2 speaker update failed");
-      tileKeys[i] = key;
+      const result = await bridge
+        .updateImageRawData(
+          new ImageRawDataUpdate({
+            containerID: tile.containerID,
+            containerName: tile.containerName,
+            imageData: badgeImage(group, frame.textColor),
+          }),
+        )
+        .catch(() => undefined);
+      if (result === ImageRawDataUpdateResult.success) tileKeys[i] = key;
+      else {
+        tileKeys[i] = "";
+        failed = true;
+      }
+    }
+    if (failed) throw new Error("G2 update failed");
+  }
+  const output = latest<Frame>(async (frame) => {
+    const version = revision;
+    try {
+      await deliver(frame, version);
+      delay = RETRY_MIN;
+    } catch (error) {
+      // The last words of a phrase have no later frame to repair them.
+      if (!stopped && version === revision) {
+        retry = setTimeout(() => output.post(frame), delay);
+        delay = Math.min(delay * 2, RETRY_MAX);
+      }
+      throw error;
     }
   }, onError);
+  function post(frame: Frame) {
+    revision++;
+    clearTimeout(retry);
+    last = frame;
+    output.post(frame);
+  }
   return {
-    post(frame: Frame) {
-      revision++;
-      output.post(frame);
+    post,
+    /** After the glasses return, what they show is unknown: rebuild and repaint. */
+    refresh() {
+      if (stopped) return;
+      wantedPage++;
+      post(last);
     },
     idle: () => output.idle(),
     stop() {
+      stopped = true;
       revision++;
+      clearTimeout(retry);
       output.stop();
     },
   };
