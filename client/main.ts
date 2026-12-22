@@ -21,7 +21,7 @@ const resume = document.querySelector<HTMLButtonElement>("#resume")!;
 const background = document.getElementById("background")!;
 let configure: ((settings: Preferences) => void) | undefined;
 const settings = setupSettings((value) => configure?.(value));
-function status({ connection, framesPerSecond }: ParasloyStatus) {
+function status({ connection, framesPerSecond, microphoneFailed }: ParasloyStatus) {
   const connected = connection === "connected";
   const audio = framesPerSecond > 0;
   label("mic", audio ? "Есть звук" : "Нет звука", audio);
@@ -30,7 +30,10 @@ function status({ connection, framesPerSecond }: ParasloyStatus) {
     connected ? "На связи" : connection === "retry" ? "Нет связи" : "Подключение…",
     connected,
   );
-  if (connected) {
+  if (microphoneFailed) {
+    label("title", "Микрофон не вернулся");
+    label("hint", "Перезапустите плагин в Even Hub.");
+  } else if (connected) {
     label("title", audio ? "Слушаю" : "Ожидаю звук");
     label(
       "hint",
@@ -80,13 +83,11 @@ async function run(bridge: EvenAppBridge) {
       diagnostics,
     );
   let session = start();
-  let received = false;
   let glassesSn: string | undefined;
   let glassesLost = false;
-  bridge.onDeviceStatusChanged((device) => {
-    // A ring reports its own status; it must not reopen the glasses microphone.
-    if (glassesSn && device.sn !== glassesSn) return;
-    received = true;
+  const unsubscribeStatus = bridge.onDeviceStatusChanged((device) => {
+    // Only the confirmed glasses count: not a ring, and nothing before they are named.
+    if (!glassesSn || device.sn !== glassesSn) return;
     const type = device.connectType;
     label("device", glassesLabel(type));
     if (type === DeviceConnectType.Disconnected || type === DeviceConnectType.ConnectionFailed)
@@ -100,8 +101,9 @@ async function run(bridge: EvenAppBridge) {
   void bridge
     .getDeviceInfo()
     .then((device) => {
-      glassesSn = device?.sn;
-      if (!received) label("device", glassesLabel(device?.status?.connectType));
+      const glasses = device?.isGlasses() ? device : undefined;
+      glassesSn = glasses?.sn;
+      label("device", glassesLabel(glasses?.status?.connectType));
     })
     .catch(() => label("device", "Неизвестно"));
   function halt() {
@@ -188,6 +190,7 @@ async function run(bridge: EvenAppBridge) {
     configure = undefined;
     display.stop();
     unsubscribe();
+    unsubscribeStatus();
   }
   function handle(event: EvenHubEvent) {
     const { sysEvent, textEvent } = event;
