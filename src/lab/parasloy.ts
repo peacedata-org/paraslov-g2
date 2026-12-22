@@ -362,12 +362,16 @@ export function openParasloy(
       return;
     }
     const reading = motion.reading(performance.now());
-    sendIfFits({
-      type: "head",
-      sample,
-      motion: reading.state ?? "still",
-      roll: Number.isFinite(reading.roll) ? Math.round(reading.roll) : 0,
-    });
+    try {
+      sendIfFits({
+        type: "head",
+        sample,
+        motion: reading.state ?? "still",
+        roll: Number.isFinite(reading.roll) ? Math.round(reading.roll) : 0,
+      });
+    } catch {
+      // This head report is lost; the next tick sends a fresh one.
+    }
     report();
   }, 200);
   connect();

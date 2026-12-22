@@ -451,6 +451,41 @@ test("a head report may fill the buffer up to the limit", async () => {
   await client.stop();
 });
 
+test("a failed head send does not hold back a delayed diagnostic report", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  vi.stubGlobal("document", { visibilityState: "visible" });
+  const client = openParasloy({ audioControl: async () => true }, vi.fn(), undefined, defaults, {
+    retries: 0,
+    displayErrors: 0,
+  });
+  const ws = FakeSocket.sockets[0];
+  ws.open();
+  ws.sent = [];
+  ws.bufferedAmount = 16200;
+  ws.onmessage?.({ data: JSON.stringify({ version: 1, captions: [], diagId: 1 }) });
+  expect(ws.sent).toEqual([]);
+  ws.bufferedAmount = 0;
+  const record = ws.send.bind(ws);
+  let failures = 0;
+  ws.send = (data) => {
+    if (!failures && JSON.parse(data as string).type === "head") {
+      failures++;
+      throw new Error("send failed");
+    }
+    record(data);
+  };
+  const sent = () => ws.sent.map((data) => JSON.parse(data as string));
+  const report = { type: "diag", ack: 1, frames: 0, retries: 0, displayErrors: 0, visible: true };
+  await vi.advanceTimersByTimeAsync(200);
+  expect(failures).toBe(1);
+  expect(sent()).toEqual([report]);
+  ws.sent = [];
+  await vi.advanceTimersByTimeAsync(200);
+  expect(sent()).toEqual([{ type: "head", sample: 0, motion: "still", roll: 0 }]);
+  await client.stop();
+});
+
 test("watchdog reconnects with capped exponential backoff and cancels on stop", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", FakeSocket);
