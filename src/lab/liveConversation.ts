@@ -62,28 +62,30 @@ export function ownSpeech(row: Caption) {
   );
 }
 
-// `replay`: cleared speech matched across a reconnect or a new ID, not followed in place.
-type Turn = { row: Caption; id: number; cleared?: string; replay?: boolean };
+type Turn = { row: Caption; id: number; cleared?: string };
 
 const CLEARED_LIMIT = 100;
-const words = (text: string): string[] =>
+const NUMBERS = "ноль один два три четыре пять шесть семь восемь девять десять".split(" ");
+// The words without the recognizer's styling: case, ё, hyphens inside a word,
+// sentence punctuation and digits up to ten. Anything that may change the meaning
+// stays: word boundaries and order, signs, %, separators inside a number.
+const canonical = (text: string) =>
   text
     .toLocaleLowerCase("ru")
     .replaceAll("ё", "е")
-    .match(/[\p{L}\p{N}]+/gu) ?? [];
-// Hyphens and spacing are punctuation too: only the letters identify legacy speech.
-const clearedKey = (row: Caption) => row.turnId ?? "text:" + words(row.text).join("");
+    .replace(/(?<=\p{L})[-‐‑](?=\p{L})/gu, "")
+    .replace(/[!?;…"'’«»“”„()[\]{}]|[.,:](?!\p{N})|(?<=^|\s)[-–—](?=\s+\P{N}|\s*$)/gu, " ")
+    .split(/\s+/u)
+    .filter(Boolean)
+    .map((word) => (NUMBERS.includes(word) ? String(NUMBERS.indexOf(word)) : word))
+    .join(" ");
+const clearedKey = (row: Caption) => row.turnId ?? "text:" + canonical(row.text);
 
-// A replay, punctuation or a same-length correction of cleared speech is not new
-// speech. A reused ID with unrelated text belongs to a restarted Android session,
-// so without the same live turn most words must match, not just a common "я".
-function stale(text: string, cleared: string, replay: boolean) {
-  const now = words(text);
-  const old = words(cleared);
-  if (!now.length || now.join("") === old.join("")) return true;
-  if (now.length > old.length) return false;
-  const kept = now.filter((word) => old.includes(word)).length;
-  return replay ? kept * 2 > now.length : kept > 0;
+// Only a full repeat is provably cleared speech. A reused or replaced ID can carry
+// new speech, so any other difference is shown, even a recognizer's correction.
+function stale(text: string, cleared: string) {
+  const now = canonical(text);
+  return !now || now === canonical(cleared);
 }
 
 // Both layouts follow every change, so switching never has to re-place speech:
@@ -196,12 +198,10 @@ export class LiveConversation {
           ? this.dismissed.get(clearedKey(row))
           : undefined;
       if (cleared !== undefined) {
-        const replay = !old || old.replay || old.row.turnId !== row.turnId;
-        if (stale(row.text, cleared, replay)) {
+        if (stale(row.text, cleared)) {
           // Remember a new ID too: the next reconnect replays that one.
-          const shorter = words(row.text).length < words(cleared).length;
-          this.dismiss(clearedKey(row), shorter ? cleared : row.text);
-          return { id, row, cleared, replay };
+          this.dismiss(clearedKey(row), canonical(row.text) ? row.text : cleared);
+          return { id, row, cleared };
         }
         if (old && old.row.turnId === row.turnId) this.dismissed.delete(clearedKey(old.row));
         this.dismissed.delete(clearedKey(row));

@@ -1,4 +1,4 @@
-import { expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vite-plus/test";
 import { decodeSnapshot } from "./captions";
 import { LiveConversation } from "./liveConversation";
 import { defaults } from "./preferences";
@@ -349,4 +349,69 @@ test("an extended final and the next turn in one snapshot are both shown after a
   const screen = live.update([turn(1, "Закажи такси"), turn(2, "Хорошо")]);
   expect(speech(screen).slice(0, 3)).toEqual(["Закажи такси", "Хорошо", ""]);
   expect(speech(live.render(compact))).toEqual(["Закажи такси", "Хорошо", ""]);
+});
+
+// Every way a cleared turn can come back with something else in it.
+const afterClear = {
+  "a reused ID after a reconnect": (before: string, after: string) => {
+    const live = new LiveConversation();
+    live.update([turn(1, before)]);
+    live.clear();
+    live.reset();
+    return { live, screen: live.update([turn(1, after)]) };
+  },
+  "a replaced partial ID": (before: string, after: string) => {
+    const live = new LiveConversation();
+    live.update([turn(1, before, false)]);
+    live.clear();
+    return { live, screen: live.update([turn(2, after)]) };
+  },
+  "the same live ID": (before: string, after: string) => {
+    const live = new LiveConversation();
+    live.update([turn(1, before, false)]);
+    live.clear();
+    return { live, screen: live.update([turn(1, after)]) };
+  },
+  "legacy rows after a reconnect": (before: string, after: string) => {
+    const live = new LiveConversation();
+    live.update([caption(before)]);
+    live.clear();
+    live.reset();
+    return { live, screen: live.update([caption(after)]) };
+  },
+};
+
+describe.each(Object.entries(afterClear))("after a clear, %s", (_, replay) => {
+  test.each([
+    ["Я хочу кофе", "Я хочу чай"],
+    ["Я хочу чай", "Я хочу"],
+    ["Я не пойду", "Я пойду"],
+    ["Я пойду", "Я не пойду"],
+    ["Кот видит пса", "Пёс видит кота"],
+    ["Петя ждёт, а не Маша", "Маша ждёт, а не Петя"],
+    ["Это не мой", "Это немой"],
+    ["Буду в пять", "Буду в 6"],
+    ["На улице -5", "На улице 5"],
+    ["Нужно 1,5", "Нужно 15"],
+    ["Нужно 1 5", "Нужно 15"],
+    ["Нужно 1-5", "Нужно 15"],
+    ["Скидка 5%", "Скидка 5"],
+  ])("shows new speech: %s → %s", (before, after) => {
+    const { live, screen } = replay(before, after);
+    expect(speech(screen)[0]).toBe(after);
+    expect(speech(live.render(compact))[0]).toBe(after);
+  });
+
+  test.each([
+    ["Я хочу кофе", "я хочу, КОФЕ!"],
+    ["Всё готово", "Все готово..."],
+    ["Кто-то пришёл", "Ктото пришел."],
+    ["Москва — столица", "Москва, столица"],
+    ["Нужно 1,5", "Нужно: 1,5."],
+    ["Встретимся в пять", "Встретимся в 5."],
+  ])("hides a repeat: %s → %s", (before, after) => {
+    const { live, screen } = replay(before, after);
+    expect(screen).toBe("");
+    expect(live.render(compact)).toBe("");
+  });
 });
