@@ -7,7 +7,7 @@ import {
   type EvenAppBridge,
   type EvenHubEvent,
 } from "@evenrealities/even_hub_sdk";
-import { decodeSnapshot, nativeMeasure, NATIVE_COLS, type Caption } from "./captions";
+import { decodeEnvelope, nativeMeasure, NATIVE_COLS, type Caption } from "./captions";
 import { brightnessAt, defaults, type Brightness, type Preferences } from "./preferences";
 import { LiveConversation, ownSpeech, SLOT_COUNT } from "./liveConversation";
 import { MotionTracker } from "./motion";
@@ -70,6 +70,7 @@ export function openParasloy(
   show: (text: string, brightness: Brightness) => void | Promise<void>,
   onStatus: (status: ParasloyStatus) => void = () => {},
   initial: Preferences = defaults,
+  diagnostics?: { retries: number; displayErrors: number },
 ) {
   let settings = initial;
   let stopped = false;
@@ -81,6 +82,27 @@ export function openParasloy(
   let seq = 0,
     sample = 0;
   let gap = false;
+  let sentFrames = 0;
+  let ack: number | undefined;
+  let nextReport = 0;
+  function report() {
+    if (!diagnostics || ack === undefined || socket?.readyState !== WebSocket.OPEN) return;
+    const now = performance.now();
+    if (now < nextReport || socket.bufferedAmount > MAX_BUFFER) return;
+    nextReport = now + 10_000;
+    try {
+      send({
+        type: "diag",
+        ack,
+        frames: sentFrames,
+        retries: diagnostics.retries,
+        displayErrors: diagnostics.displayErrors,
+        visible: document.visibilityState !== "hidden",
+      });
+    } catch {
+      // Optional telemetry must not interrupt rendering or drive reconnects.
+    }
+  }
   let lastSnapshot = 0,
     lastMessage = 0,
     connectingAt = 0;
@@ -209,6 +231,9 @@ export function openParasloy(
     connectingAt = Date.now();
     ws.onopen = () => {
       if (stopped || socket !== ws) return;
+      sentFrames = 0;
+      ack = undefined;
+      nextReport = 0;
       seq = 0;
       sample = 0;
       gap = true;
@@ -223,11 +248,16 @@ export function openParasloy(
     ws.onmessage = (event) => {
       if (stopped || socket !== ws) return;
       lastMessage = Date.now();
-      const rows = decodeSnapshot(event.data);
-      if (!rows) {
+      const envelope = decodeEnvelope(event.data);
+      if (!envelope) {
         // Never drop the link over one bad message: the next snapshot replaces it anyway.
         if (!isControlMessage(event.data)) console.warn("parasloy: bad snapshot");
         return;
+      }
+      const { captions: rows, diagId } = envelope;
+      if (diagId !== undefined) {
+        ack = diagId;
+        report();
       }
       lastSnapshot = Date.now();
       delay = 500;
@@ -263,6 +293,7 @@ export function openParasloy(
     render();
     retry = setTimeout(() => {
       retry = undefined;
+      if (diagnostics) diagnostics.retries = Math.min(0x7fffffff, diagnostics.retries + 1);
       connect();
     }, wait);
   }
@@ -289,6 +320,7 @@ export function openParasloy(
         motion: reading.state ?? "still",
         roll: Number.isFinite(reading.roll) ? Math.round(reading.roll) : 0,
       });
+    report();
   }, 200);
   connect();
   return {
@@ -342,6 +374,7 @@ export function openParasloy(
         gap = false;
       }
       socket.send(encoded);
+      sentFrames = Math.min(0x7fffffff, sentFrames + 1);
     },
     async stop() {
       if (stopped) return bridge.audioControl(false).catch(() => false);

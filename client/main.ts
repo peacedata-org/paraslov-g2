@@ -52,9 +52,11 @@ async function run(bridge: EvenAppBridge) {
     settings.connect(bridge),
     new Promise((resolve) => setTimeout(resolve, 1500)),
   ]);
-  const display = await createDisplay(bridge, standby("(o_o)", "Пара слов", "Подключение…"), () =>
-    label("hint", "Не удалось обновить текст. Проверьте соединение с очками."),
-  );
+  const diagnostics = { retries: 0, displayErrors: 0 };
+  const display = await createDisplay(bridge, standby("(o_o)", "Пара слов", "Подключение…"), () => {
+    diagnostics.displayErrors = Math.min(0x7fffffff, diagnostics.displayErrors + 1);
+    label("hint", "Не удалось обновить текст. Проверьте соединение с очками.");
+  });
   let received = false;
   bridge.onDeviceStatusChanged((device) => {
     received = true;
@@ -84,6 +86,7 @@ async function run(bridge: EvenAppBridge) {
         if (!ending && !paused) status(value);
       },
       settings.current(),
+      diagnostics,
     );
   let session = start();
   function halt() {

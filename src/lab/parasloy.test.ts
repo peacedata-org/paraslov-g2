@@ -260,6 +260,69 @@ test("settings apply without reconnect; timed and manual clears resist snapshot 
   await client.stop();
 });
 
+test("diagnostics are opt-in, rate limited and scoped to the current socket", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const page = { visibilityState: "visible" };
+  vi.stubGlobal("document", page);
+  const counters = { retries: 0, displayErrors: 0 };
+  const start = () =>
+    openParasloy({ audioControl: async () => true }, vi.fn(), vi.fn(), defaults, counters);
+  const client = start();
+  const snapshot = (ws: FakeSocket, diagId?: unknown) =>
+    ws.onmessage?.({ data: JSON.stringify({ version: 1, captions: [], diagId }) });
+  const reports = (ws: FakeSocket) =>
+    ws.sent.flatMap((data) => {
+      if (typeof data !== "string") return [];
+      const message = JSON.parse(data);
+      return message.type === "diag" ? [message] : [];
+    });
+  const ws = FakeSocket.sockets[0];
+  ws.open();
+  for (const id of [undefined, null, "1", true, 0, -1, 1.5, 2147483648]) snapshot(ws, id);
+  ws.onmessage?.({ data: JSON.stringify({ version: 2, captions: [], diagId: 1 }) });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(reports(ws)).toEqual([]);
+  client.handle({ audioEvent: frame() });
+  ws.bufferedAmount = 20000;
+  client.handle({ audioEvent: frame() });
+  ws.bufferedAmount = 0;
+  snapshot(ws, 1);
+  const first = { type: "diag", ack: 1, frames: 1, retries: 0, displayErrors: 0, visible: true };
+  expect(reports(ws)).toEqual([first]);
+  snapshot(ws, 2147483647);
+  snapshot(ws, -1);
+  page.visibilityState = "hidden";
+  counters.displayErrors++;
+  await vi.advanceTimersByTimeAsync(9999);
+  expect(reports(ws)).toEqual([first]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reports(ws)).toEqual([
+    first,
+    { ...first, ack: 2147483647, visible: false, displayErrors: 1 },
+  ]);
+  ws.close();
+  await vi.advanceTimersByTimeAsync(500);
+  const next = FakeSocket.sockets[1];
+  next.open();
+  snapshot(ws, 99);
+  snapshot(next);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(reports(next)).toEqual([]);
+  snapshot(next, 1);
+  const reset = { ...first, frames: 0, retries: 1, displayErrors: 1, visible: false };
+  expect(reports(next)).toEqual([reset]);
+  await client.stop();
+  const resumed = start();
+  const third = FakeSocket.sockets[2];
+  third.open();
+  snapshot(third, 1);
+  expect(reports(third)).toEqual([reset]);
+  await resumed.stop();
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(reports(third)).toEqual([reset]);
+});
+
 test("watchdog reconnects with capped exponential backoff and cancels on stop", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", FakeSocket);

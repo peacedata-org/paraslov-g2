@@ -14,6 +14,10 @@ export type Caption = {
 
 // Snapshots, not append events: retractions, corrected partials and pauses replace the old view.
 export function decodeSnapshot(input: unknown): Caption[] | null {
+  return decodeEnvelope(input)?.captions ?? null;
+}
+
+export function decodeEnvelope(input: unknown): { captions: Caption[]; diagId?: number } | null {
   if (typeof input !== "string" || input.length > 65_536) return null;
   try {
     const data = JSON.parse(input);
@@ -51,7 +55,11 @@ export function decodeSnapshot(input: unknown): Caption[] | null {
       )
         return null;
     }
-    return data.captions;
+    const { diagId } = data;
+    return {
+      captions: data.captions,
+      diagId: Number.isInteger(diagId) && diagId > 0 && diagId <= 0x7fffffff ? diagId : undefined,
+    };
   } catch {
     return null;
   }
