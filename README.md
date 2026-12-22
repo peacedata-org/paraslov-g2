@@ -8,7 +8,7 @@
 
 ## Как запросить приглашение в закрытую Beta
 
-Для приглашения нужна **только почта вашего аккаунта Even Realities**. Пришлите её на [kasnis12@gmail.com](mailto:kasnis12@gmail.com?subject=%D0%9F%D1%80%D0%B8%D0%B3%D0%BB%D0%B0%D1%88%D0%B5%D0%BD%D0%B8%D0%B5%20%D0%B2%20Beta%20%C2%AB%D0%9F%D0%B0%D1%80%D0%B0%20%D1%81%D0%BB%D0%BE%D0%B2%C2%BB&body=%D0%97%D0%B4%D1%80%D0%B0%D0%B2%D1%81%D1%82%D0%B2%D1%83%D0%B9%D1%82%D0%B5!%20%D0%9F%D1%80%D0%B8%D1%88%D0%BB%D0%B8%D1%82%D0%B5%2C%20%D0%BF%D0%BE%D0%B6%D0%B0%D0%BB%D1%83%D0%B9%D1%81%D1%82%D0%B0%2C%20%D0%BF%D1%80%D0%B8%D0%B3%D0%BB%D0%B0%D1%88%D0%B5%D0%BD%D0%B8%D0%B5%20%D0%B2%20Beta.%0D%0A%D0%9F%D0%BE%D1%87%D1%82%D0%B0%20%D0%B0%D0%BA%D0%BA%D0%B0%D1%83%D0%BD%D1%82%D0%B0%20Even%20Realities%3A%20) или в Telegram [@penguinalex](https://t.me/penguinalex).
+Для приглашения нужна **только почта вашего аккаунта Even Realities**. Пришлите её на [paraslov@dorblustudio.ru](mailto:paraslov@dorblustudio.ru?subject=%D0%9F%D1%80%D0%B8%D0%B3%D0%BB%D0%B0%D1%88%D0%B5%D0%BD%D0%B8%D0%B5%20%D0%B2%20Beta%20%C2%AB%D0%9F%D0%B0%D1%80%D0%B0%20%D1%81%D0%BB%D0%BE%D0%B2%C2%BB&body=%D0%97%D0%B4%D1%80%D0%B0%D0%B2%D1%81%D1%82%D0%B2%D1%83%D0%B9%D1%82%D0%B5!%20%D0%9F%D1%80%D0%B8%D1%88%D0%BB%D0%B8%D1%82%D0%B5%2C%20%D0%BF%D0%BE%D0%B6%D0%B0%D0%BB%D1%83%D0%B9%D1%81%D1%82%D0%B0%2C%20%D0%BF%D1%80%D0%B8%D0%B3%D0%BB%D0%B0%D1%88%D0%B5%D0%BD%D0%B8%D0%B5%20%D0%B2%20Beta.%0D%0A%D0%9F%D0%BE%D1%87%D1%82%D0%B0%20%D0%B0%D0%BA%D0%BA%D0%B0%D1%83%D0%BD%D1%82%D0%B0%20Even%20Realities%3A%20) или в Telegram [@penguinalex](https://t.me/penguinalex).
 
 [Создать заявку на GitHub](https://github.com/peacedata-org/paraslov-g2/issues/new?template=beta-invite.yml) можно по желанию. Заявки публичные — не указывайте в них почту.
 
