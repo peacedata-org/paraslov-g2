@@ -4,7 +4,7 @@
 
 Версия 1.0.0 создана в Even Hub и назначена в закрытый канал Beta. Публичная публикация — отдельная операция, не выполняйте её для семейной установки.
 
-Версия 1.0.1 подготовлена в репозитории [peacedata-org/paraslov-g2](https://github.com/peacedata-org/paraslov-g2) ([изменения](../CHANGELOG.md)). Её загрузка в Even Hub, назначение в Beta, проверка на очках и GitHub Release не подтверждены.
+Версия 1.0.1 — целевая для закрытой Beta ([выпуск v1.0.1](https://github.com/peacedata-org/paraslov-g2/releases/tag/v1.0.1), [изменения и SHA-256](../CHANGELOG.md)). Выпуск на GitHub не подтверждает загрузку в Even Hub, назначение в Beta или проверку на очках.
 
 ## 1. Манифест клиента
 
