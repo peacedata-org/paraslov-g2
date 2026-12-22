@@ -107,6 +107,8 @@ export class LiveConversation {
   private previous: Turn[] = [];
   private sequence = 0;
   private speakerNumbers = new Map<string, number>();
+  // Nothing seen since reset(): a row before a cleared anchor is not known history.
+  private reconnected = false;
   // Cleared turn IDs. Survives reset(): after a reconnect Android replays them.
   private dismissed = new Map<string, string>();
 
@@ -134,6 +136,7 @@ export class LiveConversation {
     // Without IDs only cleared turns, in their order, can recognize a replay.
     this.previous = this.previous.filter((turn) => turn.cleared !== undefined && !turn.row.turnId);
     this.speakerNumbers.clear();
+    this.reconnected = true;
   }
 
   update(rows: Caption[], settings: Preferences = defaults): string {
@@ -144,7 +147,8 @@ export class LiveConversation {
       this.reset();
       return "";
     }
-    const previous = this.previous;
+    const { previous, reconnected } = this;
+    this.reconnected = false;
     const tail = previous.at(-1);
     // Match retained turns in order even when Android drops the oldest one.
     // Never use the array index as the ring position or replay the prefix.
@@ -220,15 +224,19 @@ export class LiveConversation {
         for (const ring of rings) {
           // New words revive a cleared turn wherever it stands: with overlapping
           // speech it can finish after a later turn is already final.
-          if (cleared !== undefined) ring.update(row, id, true);
-          else if (changed && ring.isTail(id)) {
+          if (cleared !== undefined) {
+            // It must not take the cursor from a later turn already on screen.
+            if (retained.slice(i + 1).some((later) => later && ring.isTail(later.id)))
+              ring.insertBeforeTail(row, id);
+            else ring.update(row, id, true);
+          } else if (changed && ring.isTail(id)) {
             if (!old.row.isFinal && i + 1 < current.length && i + 1 >= firstNew) {
               ring.shareTail(id, current.slice(i + 1));
             }
             ring.update(row, id, true);
           } else ring.correct(id, old.row, row);
         }
-      } else if (i >= firstNew) {
+      } else if (reconnected || i >= firstNew) {
         // A restored/inserted historical turn must not consume a live slot.
         for (const ring of rings) ring.update(row, id, true);
       }

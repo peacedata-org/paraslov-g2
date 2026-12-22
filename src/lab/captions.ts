@@ -417,6 +417,27 @@ export class CaptionRing {
       this.cells[(offset + i) % this.capacity] = { text: lines[i], turn, line: i };
     }
   }
+  // A revived turn is older than the one holding the cursor, so it goes above
+  // it: the tail stays the tail and keeps its room to grow.
+  insertBeforeTail(row: Caption, turn: number) {
+    const size = this.capacity;
+    const room = size - this.length;
+    if (room <= 0) return;
+    const all = this.wrap(row);
+    const lines = all.slice(-room);
+    const at = (position: number) => (position + size) % size;
+    // Free rows above the tail move nothing. Otherwise only the tail moves down.
+    if (lines.some((_, i) => this.cells[at(this.start - 1 - i)])) {
+      for (let i = this.length - 1; i >= 0; i--) {
+        this.cells[at(this.start + lines.length + i)] = this.cells[at(this.start + i)];
+      }
+      this.start += lines.length;
+    }
+    lines.forEach((text, i) => {
+      const line = all.length - lines.length + i;
+      this.cells[at(this.start - lines.length + i)] = { text, turn, line };
+    });
+  }
   render(format?: (text: string, turn: number) => string) {
     if (!this.cells.some(Boolean)) return this.layout.speakerColumn ? "" : "Ожидаю речь…";
     const newest = this.length ? (this.start + this.length - 1) % this.capacity : -1;

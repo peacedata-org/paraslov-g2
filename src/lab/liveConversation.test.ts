@@ -477,3 +477,99 @@ test.each([
   for (let i = 0; i < 2; i++)
     expect(shown(live, live.update([final, later]))).toEqual(["Закажи такси"]);
 });
+
+const LONG = "Отправь пожалуйста деньги на счёт";
+const HEAD = LONG + " только";
+const screens = (live: LiveConversation) =>
+  [defaults, compact].map((settings) => live.render(settings).split("\n"));
+
+describe.each([
+  ["turn IDs", turn],
+  ["legacy rows", (_: number, text: string, final = true) => caption(text, final)],
+])("%s: a cleared turn revived behind a growing one", (_, row) => {
+  test("goes above it without moving it, and it keeps growing with the cursor", () => {
+    const live = new LiveConversation();
+    live.update([row(1, "Закажи", false)]);
+    live.clear();
+    const growing = row(2, LONG, false);
+    live.update([row(1, "Закажи", false), growing]);
+    const before = screens(live);
+
+    const revived = [row(1, "Закажи такси"), growing];
+    live.update(revived);
+    const after = screens(live);
+    for (const [ring, lines] of after.entries()) {
+      expect(speech(lines.join("\n"))).toEqual([
+        LONG + "…",
+        ...Array<string>(lines.length - 2).fill(""),
+        "Закажи такси",
+      ]);
+      expect(lines[0]).toBe(before[ring][0]);
+      expect(cursor(lines)).toBe(1);
+    }
+    live.update(revived);
+    expect(screens(live)).toEqual(after);
+
+    const grown = [row(1, "Закажи такси"), row(2, HEAD + " завтра")];
+    live.update(grown);
+    const done = screens(live);
+    for (const lines of done) {
+      expect(speech(lines.join("\n")).slice(0, 2)).toEqual([HEAD, "завтра"]);
+      expect(speech(lines.join("\n")).at(-1)).toBe("Закажи такси");
+      expect(cursor(lines)).toBe(2);
+    }
+    live.update(grown);
+    expect(screens(live)).toEqual(done);
+
+    live.update([row(1, "Закажи такси домой"), grown[1]]);
+    for (const [ring, lines] of screens(live).entries()) {
+      expect(speech(lines.join("\n")).at(-1)).toBe("Закажи такси домой");
+      expect(lines.slice(0, -1)).toEqual(done[ring].slice(0, -1));
+    }
+  });
+});
+
+test("a revived turn with no free row above moves only the growing tail", () => {
+  const live = new LiveConversation();
+  live.update([turn(1, "Закажи", false)]);
+  live.clear();
+  const rows = [turn(1, "Закажи", false), turn(2, "Первый"), turn(3, LONG, false)];
+  live.update(rows.slice(0, 2));
+  live.update(rows);
+  live.update([turn(1, "Закажи такси"), ...rows.slice(1)]);
+  for (const lines of screens(live)) {
+    expect(speech(lines.join("\n")).slice(0, 3)).toEqual(["Первый", "Закажи такси", LONG + "…"]);
+    expect(cursor(lines)).toBe(3);
+  }
+  live.update([turn(1, "Закажи такси"), turn(2, "Первый"), turn(3, HEAD + " завтра")]);
+  const [full, short] = screens(live).map((lines) => speech(lines.join("\n")));
+  expect(full.slice(0, 5)).toEqual(["Первый", "Закажи такси", HEAD, "завтра", ""]);
+  expect(short).toEqual(["завтра", "Закажи такси", HEAD]);
+});
+
+test("a revived turn never overwrites a tail that fills the ring", () => {
+  const live = new LiveConversation();
+  live.update([turn(1, "Закажи", false)]);
+  live.clear();
+  const long = turn(2, "да ".repeat(60).trim(), false);
+  live.update([turn(1, "Закажи", false), long]);
+  const [, short] = screens(live);
+  live.update([turn(1, "Закажи такси"), long]);
+  const [full, after] = screens(live);
+  expect(after).toEqual(short);
+  expect(speech(full.join("\n"))).toContain("Закажи такси");
+});
+
+test("new legacy text before a cleared repeat is shown after a reconnect", () => {
+  const live = clearedLegacy([caption("Да", false)], true);
+  const rows = [caption("Нет, конечно"), caption("Да!")];
+  for (let i = 0; i < 2; i++) expect(shown(live, live.update(rows))).toEqual(["Нет, конечно"]);
+  live.reset();
+  expect(shown(live, live.update(rows))).toEqual(["Нет, конечно"]);
+});
+
+test("new legacy text between cleared rows does not raise them after a reconnect", () => {
+  const live = clearedLegacy([caption("Один"), caption("Два")], true);
+  const rows = [caption("Один"), caption("Новое"), caption("Два")];
+  for (let i = 0; i < 2; i++) expect(shown(live, live.update(rows))).toEqual(["Новое"]);
+});
