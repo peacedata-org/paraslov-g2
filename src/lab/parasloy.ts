@@ -17,6 +17,9 @@ export const PARASLOY_URL = "ws://127.0.0.1:17834/";
 const MAX_BUFFER = 1620 * 10;
 // The host may refuse the microphone for a moment right after the glasses return.
 const MIC_RETRY = [1000, 3000];
+const MIC_ATTEMPTS = MIC_RETRY.length + 1;
+// Frames arrive every 50 ms: this long without one means the open did not work.
+const MIC_PROOF = 3000;
 
 // Blank lines and a small indent centre status copy inside the existing native frame.
 // This helper is never applied to the conversation slots.
@@ -32,6 +35,8 @@ export type ParasloyStatus = {
   connection: "inactive" | "connecting" | "connected" | "retry";
   retrySeconds: number;
   framesPerSecond: number;
+  /** The glasses returned, but their microphone did not. */
+  microphoneFailed?: boolean;
 };
 export const inactiveParasloyStatus = (): ParasloyStatus => ({
   connection: "inactive",
@@ -88,13 +93,21 @@ export function openParasloy(
   let sentFrames = 0;
   let ack: number | undefined;
   let nextReport = 0;
+  // Optional messages must not push the buffer past the limit at which audio frames are dropped.
+  function sendIfFits(value: object) {
+    if (socket?.readyState !== WebSocket.OPEN) return false;
+    const message = JSON.stringify(value);
+    const bytes = new TextEncoder().encode(message).byteLength;
+    if (socket.bufferedAmount + bytes > MAX_BUFFER) return false;
+    socket.send(message);
+    return true;
+  }
   function report() {
     if (!diagnostics || ack === undefined || socket?.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
-    if (now < nextReport || socket.bufferedAmount > MAX_BUFFER) return;
-    nextReport = now + 10_000;
+    if (now < nextReport) return;
     try {
-      send({
+      const sent = sendIfFits({
         type: "diag",
         ack,
         frames: sentFrames,
@@ -102,6 +115,7 @@ export function openParasloy(
         displayErrors: diagnostics.displayErrors,
         visible: document.visibilityState !== "hidden",
       });
+      if (sent) nextReport = now + 10_000;
     } catch {
       // Optional telemetry must not interrupt rendering or drive reconnects.
     }
@@ -135,6 +149,7 @@ export function openParasloy(
       connection,
       retrySeconds: connection === "retry" ? Math.max(0, Math.ceil((retryAt - now) / 1000)) : 0,
       framesPerSecond: frames.length,
+      ...(microphoneFailed && { microphoneFailed }),
     };
     const serialized = JSON.stringify(next);
     if (serialized !== lastStatus) {
@@ -143,6 +158,7 @@ export function openParasloy(
     }
   }
   let microphoneDenied = false;
+  let microphoneFailed = false;
   let lastColor = 4;
   let painting = false;
   let paint = 0;
@@ -152,34 +168,49 @@ export function openParasloy(
   const motion = new MotionTracker();
   let openingSettled = false;
   let opening = bridge.audioControl(true, AudioInputSource.Glasses).catch(() => false);
-  const imuOpening = bridge.imuControl?.(true, ImuReportPace.P100).catch(() => false);
+  let imuOpening = bridge.imuControl?.(true, ImuReportPace.P100).catch(() => false);
   const firstOpen = opening;
   void firstOpen.then((ok) => {
     if (opening === firstOpen) openingSettled = true;
-    if (!ok && !stopped) {
+    // After a lost link the refusal says nothing about the permission.
+    if (!ok && !stopped && link === 0) {
       microphoneDenied = true;
       render();
     }
   });
   let glassesLost = false;
-  let micRetry: ReturnType<typeof setTimeout> | undefined;
-  let received = 0;
+  // Each lost link starts a new generation and voids the recoveries of older ones.
+  let link = 0;
+  // The glasses returned, but no new PCM has proven their microphone yet.
+  let unproven = false;
+  let micTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Only a lost glasses link reopens the microphone. Silence still arrives as
   // frames, and a stopped or paused conversation has no live client.
-  function restoreMicrophone(attempt: number, heard: number) {
-    if (stopped || glassesLost || received !== heard) return;
+  function restoreMicrophone(generation: number, attempt: number) {
+    const current = () => !stopped && unproven && generation === link;
     openingSettled = false;
     const next = opening.then(async (before) => {
-      if (stopped || glassesLost) return before;
+      // The queue may have outlived this recovery.
+      if (!current()) return before;
       const ok = await bridge.audioControl(true, AudioInputSource.Glasses).catch(() => false);
-      if (ok && !stopped) {
-        microphoneDenied = false;
-        await bridge.imuControl?.(true, ImuReportPace.P100).catch(() => false);
-        render();
-      } else if (!stopped && !glassesLost && attempt < MIC_RETRY.length) {
-        clearTimeout(micRetry);
-        micRetry = setTimeout(() => restoreMicrophone(attempt + 1, heard), MIC_RETRY[attempt]);
+      if (current()) {
+        if (ok) {
+          microphoneDenied = false;
+          render();
+        }
+        micTimer = setTimeout(
+          () => {
+            if (!current()) return;
+            if (attempt + 1 < MIC_ATTEMPTS) restoreMicrophone(generation, attempt + 1);
+            else {
+              microphoneFailed = true;
+              publish();
+              render(true);
+            }
+          },
+          (!ok && MIC_RETRY[attempt]) || MIC_PROOF,
+        );
       }
       // stop() must close again if any of the opens succeeded.
       return before || ok;
@@ -219,9 +250,13 @@ export function openParasloy(
       screen = "";
       cleared = true;
     }
-    const color = screen ? brightnessAt(settings, silence) : settings.brightness;
+    const color =
+      screen && !microphoneFailed ? brightnessAt(settings, silence) : settings.brightness;
     let pending: string;
-    if (screen) pending = screen;
+    // Old captions must not hide that no new speech can arrive.
+    if (microphoneFailed)
+      pending = standby("(T_T)", "Микрофон не вернулся", "Перезапустите плагин");
+    else if (screen) pending = screen;
     else if (connection === "retry")
       pending = standby("(T_T)", "Нет соединения", "Откройте «Пара слов» на телефоне");
     else if (connection !== "connected") pending = standby("(o_o)", "Пара слов", "Подключение…");
@@ -353,13 +388,16 @@ export function openParasloy(
       return;
     }
     const reading = motion.reading(performance.now());
-    if (socket.bufferedAmount <= MAX_BUFFER)
-      send({
+    try {
+      sendIfFits({
         type: "head",
         sample,
         motion: reading.state ?? "still",
         roll: Number.isFinite(reading.roll) ? Math.round(reading.roll) : 0,
       });
+    } catch {
+      // This head report is lost; the next tick sends a fresh one.
+    }
     report();
   }, 200);
   connect();
@@ -389,10 +427,14 @@ export function openParasloy(
       ) {
         glassesLost = true;
         gap = true;
-        clearTimeout(micRetry);
+        link++;
+        unproven = false;
+        microphoneFailed = false;
+        clearTimeout(micTimer);
       } else if (connectType === DeviceConnectType.Connected && glassesLost) {
         glassesLost = false;
-        restoreMicrophone(0, received);
+        unproven = true;
+        restoreMicrophone(link, 0);
       }
     },
     handle(event: EvenHubEvent) {
@@ -406,19 +448,28 @@ export function openParasloy(
       )
         motion.add({ x: imu.x, y: imu.y, z: imu.z }, performance.now());
       const frame = event.audioEvent;
-      if (!frame || frame.source !== AudioInputSource.Glasses) return;
-      lastFrameAt = Date.now();
-      received++;
-      microphoneDenied = false;
-      frames.push(lastFrameAt);
-      publish();
-      if (socket?.readyState !== WebSocket.OPEN) return;
+      if (stopped || !frame || frame.source !== AudioInputSource.Glasses) return;
       const encoded = audioFrame(frame, seq, sample);
-      // Advance the clock for every valid input, including dropped frames.
+      // Only a whole frame counts as sound; a silent one is still sound.
       if (!encoded) {
         gap = true;
         return;
       }
+      lastFrameAt = Date.now();
+      microphoneDenied = false;
+      microphoneFailed = false;
+      frames.push(lastFrameAt);
+      if (unproven) {
+        unproven = false;
+        clearTimeout(micTimer);
+        // The IMU went down with the link; stop() closes it after this settles.
+        imuOpening = imuOpening?.then(() =>
+          bridge.imuControl!(true, ImuReportPace.P100).catch(() => false),
+        );
+      }
+      publish();
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      // Advance the clock for every valid input, including dropped frames.
       seq = (seq + 1) >>> 0;
       sample += 800;
       if (socket.bufferedAmount > MAX_BUFFER) {
@@ -441,7 +492,7 @@ export function openParasloy(
       clearInterval(tick);
       clearTimeout(retry);
       clearTimeout(displayTimer);
-      clearTimeout(micRetry);
+      clearTimeout(micTimer);
       send({ type: "stop" });
       socket?.close();
       socket = undefined;

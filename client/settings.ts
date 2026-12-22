@@ -4,6 +4,7 @@ import { latest } from "../src/lab/latest";
 import { LiveConversation } from "../src/lab/liveConversation";
 import {
   badge,
+  divider,
   placement,
   ROW_HEIGHT,
   ROW_WIDTH,
@@ -55,7 +56,7 @@ function box(className: string, x: number, y: number, width: number, height: num
   return node;
 }
 /** The G2 screen to scale: the same rows, wraps and block the glasses get. */
-function drawPreview(preview: HTMLElement, settings: Preferences) {
+export function drawPreview(preview: HTMLElement, settings: Preferences) {
   const lines = screenRows(sampleScreen(settings));
   const { rowY, border } = placement(lines.length);
   const frame = box("frame", border.x, border.y, border.width, border.height);
@@ -67,10 +68,11 @@ function drawPreview(preview: HTMLElement, settings: Preferences) {
       const row = box("line", SPEAKER_X, rowY(i), ROW_WIDTH, ROW_HEIGHT - 1),
         speaker = document.createElement("span"),
         speech = document.createElement("span");
-      const { face, side, active } = badge(label);
+      const { face, side } = badge(label),
+        width = divider(label, settings.marker);
       speaker.textContent = face ? `${face}${side || "  "}` : side;
-      speaker.classList.toggle("used", Boolean(label.slice(2)));
-      speaker.classList.toggle("active", settings.marker && active);
+      speaker.classList.toggle("used", width > 0);
+      speaker.classList.toggle("active", width === 3);
       speech.textContent = text;
       row.append(speaker, speech);
       return row;

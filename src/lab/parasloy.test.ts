@@ -358,6 +358,164 @@ test("diagnostics are opt-in, rate limited and scoped to the current socket", as
   expect(reports(third)).toEqual([reset]);
 });
 
+test.each([16180, 16200])(
+  "a diagnostic report that does not fit waits and keeps audio (buffered %i bytes)",
+  async (buffered) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal("document", { visibilityState: "visible" });
+    const client = openParasloy({ audioControl: async () => true }, vi.fn(), vi.fn(), defaults, {
+      retries: 0,
+      displayErrors: 0,
+    });
+    const ws = FakeSocket.sockets[0];
+    const record = ws.send.bind(ws);
+    ws.send = (data) => {
+      record(data);
+      ws.bufferedAmount +=
+        typeof data === "string" ? new TextEncoder().encode(data).byteLength : data.byteLength;
+    };
+    const snapshot = (diagId: number) =>
+      ws.onmessage?.({ data: JSON.stringify({ version: 1, captions: [], diagId }) });
+    const reports = () =>
+      ws.sent.flatMap((data) => {
+        if (typeof data !== "string") return [];
+        const message = JSON.parse(data);
+        return message.type === "diag" ? [message] : [];
+      });
+    ws.open();
+    client.handle({ audioEvent: frame() });
+    ws.bufferedAmount = buffered;
+    snapshot(1);
+    client.handle({ audioEvent: frame() });
+    expect(ws.sent.at(-1)).toBeInstanceOf(ArrayBuffer);
+    expect(ws.bufferedAmount).toBe(buffered + 1620);
+    snapshot(2);
+    expect(reports()).toEqual([]);
+    ws.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(reports()).toEqual([
+      { type: "diag", ack: 2, frames: 2, retries: 0, displayErrors: 0, visible: true },
+    ]);
+    await client.stop();
+  },
+);
+
+test("a diagnostic report may fill the buffer up to the limit, counted only once sent", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  vi.stubGlobal("document", { visibilityState: "visible" });
+  const client = openParasloy({ audioControl: async () => true }, vi.fn(), vi.fn(), defaults, {
+    retries: 0,
+    displayErrors: 0,
+  });
+  const ws = FakeSocket.sockets[0];
+  ws.open();
+  const report = { type: "diag", ack: 1, frames: 0, retries: 0, displayErrors: 0, visible: true };
+  const bytes = new TextEncoder().encode(JSON.stringify(report)).byteLength;
+  const snapshot = () =>
+    ws.onmessage?.({ data: JSON.stringify({ version: 1, captions: [], diagId: 1 }) });
+  ws.sent = [];
+  ws.bufferedAmount = 16200 - bytes + 1;
+  snapshot();
+  expect(ws.sent).toEqual([]);
+  ws.bufferedAmount = 16200 - bytes;
+  const send = vi.spyOn(ws, "send").mockImplementationOnce(() => {
+    throw new Error("send failed");
+  });
+  snapshot();
+  snapshot();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(ws.sent.map((data) => JSON.parse(data as string))).toEqual([report]);
+  await client.stop();
+});
+
+test.each([16180, 16200])(
+  "a head report that does not fit waits and keeps audio (buffered %i bytes)",
+  async (buffered) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const client = openParasloy({ audioControl: async () => true }, vi.fn());
+    const ws = FakeSocket.sockets[0];
+    const record = ws.send.bind(ws);
+    ws.send = (data) => {
+      record(data);
+      ws.bufferedAmount +=
+        typeof data === "string" ? new TextEncoder().encode(data).byteLength : data.byteLength;
+    };
+    ws.open();
+    client.handle({ audioEvent: frame() });
+    ws.sent = [];
+    ws.bufferedAmount = buffered;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ws.sent).toEqual([]);
+    client.handle({ audioEvent: frame() });
+    expect(ws.sent).toHaveLength(1);
+    expect(ws.sent[0]).toBeInstanceOf(ArrayBuffer);
+    expect(ws.bufferedAmount).toBe(buffered + 1620);
+    ws.sent = [];
+    ws.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ws.sent.map((data) => JSON.parse(data as string))).toEqual([
+      { type: "head", sample: 1600, motion: "still", roll: 0 },
+    ]);
+    await client.stop();
+  },
+);
+
+test("a head report may fill the buffer up to the limit", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const client = openParasloy({ audioControl: async () => true }, vi.fn());
+  const ws = FakeSocket.sockets[0];
+  ws.open();
+  const report = { type: "head", sample: 0, motion: "still", roll: 0 };
+  const bytes = new TextEncoder().encode(JSON.stringify(report)).byteLength;
+  ws.sent = [];
+  ws.bufferedAmount = 16200 - bytes + 1;
+  await vi.advanceTimersByTimeAsync(200);
+  expect(ws.sent).toEqual([]);
+  ws.bufferedAmount = 16200 - bytes;
+  await vi.advanceTimersByTimeAsync(200);
+  expect(ws.sent.map((data) => JSON.parse(data as string))).toEqual([report]);
+  await client.stop();
+});
+
+test("a failed head send does not hold back a delayed diagnostic report", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  vi.stubGlobal("document", { visibilityState: "visible" });
+  const client = openParasloy({ audioControl: async () => true }, vi.fn(), undefined, defaults, {
+    retries: 0,
+    displayErrors: 0,
+  });
+  const ws = FakeSocket.sockets[0];
+  ws.open();
+  ws.sent = [];
+  ws.bufferedAmount = 16200;
+  ws.onmessage?.({ data: JSON.stringify({ version: 1, captions: [], diagId: 1 }) });
+  expect(ws.sent).toEqual([]);
+  ws.bufferedAmount = 0;
+  const record = ws.send.bind(ws);
+  let failures = 0;
+  ws.send = (data) => {
+    if (!failures && JSON.parse(data as string).type === "head") {
+      failures++;
+      throw new Error("send failed");
+    }
+    record(data);
+  };
+  const sent = () => ws.sent.map((data) => JSON.parse(data as string));
+  const report = { type: "diag", ack: 1, frames: 0, retries: 0, displayErrors: 0, visible: true };
+  await vi.advanceTimersByTimeAsync(200);
+  expect(failures).toBe(1);
+  expect(sent()).toEqual([report]);
+  ws.sent = [];
+  await vi.advanceTimersByTimeAsync(200);
+  expect(sent()).toEqual([{ type: "head", sample: 0, motion: "still", roll: 0 }]);
+  await client.stop();
+});
+
 test("watchdog reconnects with capped exponential backoff and cancels on stop", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", FakeSocket);
@@ -593,10 +751,11 @@ test("only a lost glasses link reopens the microphone", async () => {
   client.device(DeviceConnectType.Connecting);
   client.device(DeviceConnectType.Connected);
   client.device(DeviceConnectType.Connected);
+  await vi.advanceTimersByTimeAsync(500);
+  client.handle({ audioEvent: frame() });
   await vi.advanceTimersByTimeAsync(5000);
   expect(microphoneCalls(audioControl)).toBe(2);
   expect(imuControl).toHaveBeenCalledTimes(2);
-  client.handle({ audioEvent: frame() });
   expect(next.sent).toContain(JSON.stringify({ type: "gap" }));
   await client.stop();
   client.device(DeviceConnectType.ConnectionFailed);
@@ -651,4 +810,123 @@ test("a reopen that lands after a manual stop is closed again", async () => {
   grant(true);
   expect(await stopped).toBe(true);
   expect(audioControl.mock.calls.map(([on]) => on)).toEqual([true, true, false, false]);
+});
+
+const relink = (client: ReturnType<typeof openParasloy>) => {
+  client.device(DeviceConnectType.Disconnected);
+  client.device(DeviceConnectType.Connected);
+};
+
+test.each([false, true])(
+  "a pending reopen from an older link (%s) neither retries nor starts the IMU",
+  async (late) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    let grant!: (ok: boolean) => void;
+    const audioControl = vi.fn<(on: boolean) => Promise<boolean>>(async () => true);
+    const imuControl = vi.fn(async () => true);
+    const client = openParasloy({ audioControl, imuControl }, vi.fn());
+    audioControl.mockImplementationOnce(() => new Promise<boolean>((resolve) => (grant = resolve)));
+    relink(client); // A
+    await vi.advanceTimersByTimeAsync(0);
+    relink(client); // B waits in the queue behind A
+    await vi.advanceTimersByTimeAsync(0);
+    expect(microphoneCalls(audioControl)).toBe(2);
+    grant(late);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(microphoneCalls(audioControl)).toBe(3);
+    expect(imuControl).toHaveBeenCalledTimes(1);
+    // A would have retried after a second; B still waits for its PCM.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(microphoneCalls(audioControl)).toBe(3);
+    client.handle({ audioEvent: frame() });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(microphoneCalls(audioControl)).toBe(3);
+    expect(imuControl).toHaveBeenCalledTimes(2);
+    await client.stop();
+  },
+);
+
+test("a granted reopen without whole glasses frames is tried three times, then says so", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const audioControl = vi.fn<(on: boolean) => Promise<boolean>>(async () => true);
+  const show = vi.fn();
+  const status = vi.fn();
+  // The Android socket never opens: PCM proves the microphone without it.
+  const client = openParasloy({ audioControl }, show, status);
+  relink(client);
+  for (let n = 0; n < 3; n++) {
+    client.handle({
+      audioEvent: new AudioEvent({
+        source: AudioInputSource.Glasses,
+        audioPcm: new Uint8Array(100),
+      }),
+    });
+    client.handle({
+      audioEvent: new AudioEvent({
+        source: AudioInputSource.Phone,
+        audioPcm: new Uint8Array(1600),
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+  }
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(microphoneCalls(audioControl)).toBe(4);
+  expect(status.mock.lastCall![0]).toMatchObject({ microphoneFailed: true, framesPerSecond: 0 });
+  expect(show.mock.lastCall![0]).toContain("Микрофон не вернулся");
+  // Silence in a whole frame is sound.
+  client.handle({
+    audioEvent: new AudioEvent({
+      source: AudioInputSource.Glasses,
+      audioPcm: new Uint8Array(1600),
+    }),
+  });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(status.mock.lastCall![0].microphoneFailed).toBeUndefined();
+  expect(show.mock.lastCall![0]).not.toContain("Микрофон не вернулся");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(microphoneCalls(audioControl)).toBe(4);
+  await client.stop();
+});
+
+test("the failure notice replaces captions left on screen", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const show = vi.fn();
+  const client = openParasloy({ audioControl: async () => true }, show);
+  const ws = FakeSocket.sockets[0];
+  ws.open();
+  publish(ws, said("t1", "Старая фраза"));
+  await vi.advanceTimersByTimeAsync(250);
+  expect(show.mock.lastCall![0]).toContain("Старая фраза");
+  relink(client);
+  for (let n = 0; n < 9; n++) {
+    publish(ws, said("t1", "Старая фраза"));
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  expect(show.mock.lastCall![0]).toContain("Микрофон не вернулся");
+  await client.stop();
+});
+
+test("a new loss or a stop cancels the wait for PCM and the queued reopen", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  let grant!: (ok: boolean) => void;
+  const audioControl = vi.fn<(on: boolean) => Promise<boolean>>(async () => true);
+  const client = openParasloy({ audioControl }, vi.fn());
+  relink(client);
+  await vi.advanceTimersByTimeAsync(500);
+  client.device(DeviceConnectType.Disconnected);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(microphoneCalls(audioControl)).toBe(2);
+  audioControl.mockImplementationOnce(() => new Promise<boolean>((resolve) => (grant = resolve)));
+  client.device(DeviceConnectType.Connected);
+  await vi.advanceTimersByTimeAsync(0);
+  relink(client);
+  const stopped = client.stop();
+  grant(true);
+  expect(await stopped).toBe(true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(audioControl.mock.calls.map(([on]) => on)).toEqual([true, true, true, false, false]);
 });
