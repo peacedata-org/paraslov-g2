@@ -1,5 +1,6 @@
 export type Brightness = 1 | 2 | 3 | 4;
 export type Preferences = {
+  layout: "full" | "compact";
   brightness: Brightness;
   frame: boolean;
   marker: boolean;
@@ -12,6 +13,7 @@ export type Preferences = {
 };
 
 export const defaults: Readonly<Preferences> = {
+  layout: "full",
   brightness: 4,
   frame: true,
   marker: true,
@@ -24,6 +26,7 @@ export const defaults: Readonly<Preferences> = {
 };
 
 const choices: { [K in keyof Preferences]: Preferences[K][] } = {
+  layout: ["full", "compact"],
   brightness: [1, 2, 3, 4],
   frame: [true, false],
   marker: [true, false],

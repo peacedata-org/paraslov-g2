@@ -254,35 +254,40 @@ footer {
   margin: 4px 0;
 }
 #sample {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  min-height: 32cqw;
-  border: 1px solid #476149;
-  border-radius: 6px;
-  gap: 0.45em;
+  position: relative;
+  aspect-ratio: 2;
   font:
-    500 clamp(10px, 3.55cqw, 16px)/1.2 system-ui,
+    500 3.5cqw/1.2 system-ui,
     sans-serif;
-  padding: 0.75em 0.4em;
   transition: opacity 0.15s;
 }
 #sample div {
-  display: grid;
-  grid-template-columns: 22% 1fr;
-  gap: 0.7em;
+  position: absolute;
 }
-#sample span {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  font: 0.9em monospace;
+#sample .frame {
+  border: 1px solid #476149;
+  border-radius: 6px;
+}
+#sample .line {
+  display: grid;
+  grid-template-columns: 16.2% 1fr;
+  gap: 0.7%;
   white-space: pre;
+}
+#sample .line span {
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+#sample .line span:first-child {
+  justify-content: center;
+  font: 0.82em monospace;
+}
+#sample span.used {
   border-right: 1px solid currentColor;
-  padding-right: 0.3em;
 }
 #sample span.active {
-  border-right-width: 3px;
+  border-right: 3px solid currentColor;
 }
 #notice {
   color: var(--error);
@@ -409,9 +414,6 @@ legend {
   }
   .pin h1 {
     text-align: center;
-  }
-  #sample div {
-    grid-template-columns: 25% 1fr;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,4 +1,6 @@
 import {
+  DeviceConnectType,
+  DeviceModel,
   OsEventTypeList as Event,
   waitForEvenAppBridge,
   type EvenAppBridge,
@@ -20,7 +22,7 @@ const resume = document.querySelector<HTMLButtonElement>("#resume")!;
 const background = document.getElementById("background")!;
 let configure: ((settings: Preferences) => void) | undefined;
 const settings = setupSettings((value) => configure?.(value));
-function status({ connection, framesPerSecond }: ParasloyStatus) {
+function status({ connection, framesPerSecond, microphoneFailed }: ParasloyStatus) {
   const connected = connection === "connected";
   const audio = framesPerSecond > 0;
   label("mic", audio ? "Есть звук" : "Нет звука", audio);
@@ -29,7 +31,10 @@ function status({ connection, framesPerSecond }: ParasloyStatus) {
     connected ? "На связи" : connection === "retry" ? "Нет связи" : "Подключение…",
     connected,
   );
-  if (connected) {
+  if (microphoneFailed) {
+    label("title", "Микрофон не вернулся");
+    label("hint", "Перезапустите плагин в Even Hub.");
+  } else if (connected) {
     label("title", audio ? "Слушаю" : "Ожидаю звук");
     label(
       "hint",
@@ -52,28 +57,26 @@ async function run(bridge: EvenAppBridge) {
     settings.connect(bridge),
     new Promise((resolve) => setTimeout(resolve, 1500)),
   ]);
-  const display = await createDisplay(bridge, standby("(o_o)", "Пара слов", "Подключение…"), () =>
-    label("hint", "Не удалось обновить текст. Проверьте соединение с очками."),
-  );
-  let received = false;
-  bridge.onDeviceStatusChanged((device) => {
-    received = true;
-    label("device", glassesLabel(device.connectType));
-  });
-  void bridge
-    .getDeviceInfo()
-    .then((device) => {
-      if (!received) label("device", glassesLabel(device?.status?.connectType));
-    })
-    .catch(() => label("device", "Неизвестно"));
-
+  const diagnostics = { retries: 0, displayErrors: 0 };
+  // `ending` covers one attempt to close; `ended` stays, so a failed close
+  // can be repeated but the conversation and its microphone never come back.
   let ending = false;
+  let ended = false;
   let paused = false;
+  let restartAdvised = false;
+  const display = await createDisplay(bridge, standby("(o_o)", "Пара слов", "Подключение…"), () => {
+    diagnostics.displayErrors = Math.min(0x7fffffff, diagnostics.displayErrors + 1);
+    // The restart advice is the only way out of a lost microphone: keep it.
+    if (restartAdvised && !paused && !ended) return;
+    label("hint", "Не удалось обновить текст. Проверьте соединение с очками.");
+  });
   let stopping: Promise<boolean> | undefined;
   let click: ReturnType<typeof setTimeout> | undefined;
   const show = (content: string, textColor = settings.current().brightness) => {
-    const { frame, marker } = settings.current();
-    display.post({ content, textColor, frame, marker });
+    const { frame, marker, layout } = settings.current();
+    // A cleared compact screen is empty: no full-size frame over the view.
+    const framed = frame && (layout === "full" || content.trim() !== "");
+    display.post({ content, textColor, frame: framed, marker });
     return display.idle();
   };
   const start = () =>
@@ -81,11 +84,38 @@ async function run(bridge: EvenAppBridge) {
       bridge,
       show,
       (value) => {
-        if (!ending && !paused) status(value);
+        if (ended || paused) return;
+        restartAdvised = Boolean(value.microphoneFailed);
+        status(value);
       },
       settings.current(),
+      diagnostics,
     );
   let session = start();
+  let glassesSn: string | undefined;
+  let glassesLost = false;
+  const unsubscribeStatus = bridge.onDeviceStatusChanged((device) => {
+    // Only the confirmed glasses count: not a ring, and nothing before they are named.
+    if (!glassesSn || device.sn !== glassesSn) return;
+    const type = device.connectType;
+    label("device", glassesLabel(type));
+    if (type === DeviceConnectType.Disconnected || type === DeviceConnectType.ConnectionFailed)
+      glassesLost = true;
+    else if (type === DeviceConnectType.Connected && glassesLost) {
+      glassesLost = false;
+      if (!ending) display.refresh();
+    }
+    if (!ended && !paused) session.device(type);
+  });
+  void bridge
+    .getDeviceInfo()
+    .then((device) => {
+      // The SDK reads an unknown or missing model as a G1: "any glasses" is not enough.
+      const glasses = device?.model === DeviceModel.G2 && device.sn ? device : undefined;
+      glassesSn = glasses?.sn;
+      label("device", glassesLabel(glasses?.status?.connectType));
+    })
+    .catch(() => label("device", "Неизвестно"));
   function halt() {
     stopping ??= session.stop().catch(() => false);
     return stopping;
@@ -99,26 +129,27 @@ async function run(bridge: EvenAppBridge) {
   }
   configure = (value) => {
     clearTimeout(click);
-    if (ending) return;
+    if (ended) return;
     if (paused) pauseScreen();
     else session.configure(value);
   };
   function restart() {
-    if (ending || !paused || resume.disabled) return;
+    if (ended || !paused || resume.disabled) return;
     paused = false;
     stopping = undefined;
     resume.hidden = true;
     background.hidden = false;
     session = start();
+    if (glassesLost) session.device(DeviceConnectType.Disconnected);
   }
   async function pause() {
-    if (ending || paused) return;
+    if (ended || paused) return;
     paused = true;
     resume.disabled = true;
     label("title", "Ставлю на паузу…");
     pauseScreen();
     const off = await halt();
-    if (ending) return;
+    if (ended) return;
     if (!off) stopping = undefined;
     label("title", "На паузе");
     label(
@@ -135,7 +166,7 @@ async function run(bridge: EvenAppBridge) {
   }
   async function end(closePage: boolean) {
     if (ending) return;
-    ending = true;
+    ending = ended = true;
     clearTimeout(click);
     settings.close();
     stop.disabled = true;
@@ -144,7 +175,8 @@ async function run(bridge: EvenAppBridge) {
     label("title", "Завершаю…");
     const stopped = await halt();
     const closed = closePage && (await bridge.shutDownPageContainer(0).catch(() => false));
-    if (!stopped && !closed && closePage) {
+    // A page that is gone has nothing left to retry.
+    if (!left && !stopped && !closed && closePage) {
       stopping = undefined;
       label("title", "Проверьте микрофон");
       label("hint", "Остановка не подтверждена. Повторите или закройте Even.");
@@ -158,7 +190,7 @@ async function run(bridge: EvenAppBridge) {
     label("mic", stopped ? "Выключен" : "Нет подтверждения");
     label("link", "Отключено");
     background.hidden = true;
-    if (closePage && !closed) {
+    if (!left && closePage && !closed) {
       void show(standby("Разговор завершён"));
       label("hint", "Закройте плагин двойным касанием дужки.");
       ending = false;
@@ -168,7 +200,7 @@ async function run(bridge: EvenAppBridge) {
     }
     configure = undefined;
     display.stop();
-    unsubscribe();
+    detach();
   }
   function handle(event: EvenHubEvent) {
     const { sysEvent, textEvent } = event;
@@ -179,12 +211,12 @@ async function run(bridge: EvenAppBridge) {
     if (type === Event.DOUBLE_CLICK_EVENT) void end(true);
     else if (type === Event.SYSTEM_EXIT_EVENT || type === Event.ABNORMAL_EXIT_EVENT)
       void end(false);
-    else if (!ending) {
+    else if (!ended) {
       if (!paused) session.handle(event);
       if (type === Event.CLICK_EVENT && settings.current().tap !== "none") {
         clearTimeout(click);
         click = setTimeout(() => {
-          if (ending) return;
+          if (ended) return;
           if (settings.current().tap === "pause") {
             if (paused) restart();
             else void pause();
@@ -194,10 +226,27 @@ async function run(bridge: EvenAppBridge) {
     }
   }
   const unsubscribe = bridge.onEvenHubEvent(handle);
+  let left = false;
+  let detached = false;
+  function detach() {
+    if (detached) return;
+    detached = true;
+    unsubscribe();
+    unsubscribeStatus();
+  }
   stop.disabled = false;
   stop.onclick = () => void end(true);
   resume.onclick = restart;
-  window.addEventListener("pagehide", () => void end(false), { once: true });
+  window.addEventListener(
+    "pagehide",
+    () => {
+      left = true;
+      // A close or a stop may still be pending: unsubscribe without waiting for it.
+      detach();
+      void end(false);
+    },
+    { once: true },
+  );
 }
 
 waitForEvenAppBridge()
